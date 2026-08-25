@@ -155,3 +155,70 @@ def get_settings(paths: Optional[list[Path]] = None) -> Settings:
             # A broken config file degrades to defaults, not a crash loop.
             return Settings()
     return Settings()
+
+
+def get_config_path(paths: Optional[list[Path]] = None) -> Optional[Path]:
+    """The YAML file :func:`get_settings` would load (first existing), or None.
+
+    Same resolution order as loading, so admin writes land in the file the
+    running process actually read.
+    """
+    for path in paths if paths is not None else _config_paths():
+        if path.is_file():
+            return path
+    return None
+
+
+_AGENT_NESTED_INV = {field: sub for sub, field in _AGENT_NESTED.items()}
+
+
+def write_config_updates(updates: dict[str, Any], path: Path) -> list[str]:
+    """Persist ``updates`` into the ``search:`` section of ``path``.
+
+    The whole file is rewritten with PyYAML, so comments and formatting are
+    lost; every section other than ``search:`` is preserved verbatim.
+    ``agent_*`` fields are written back into the nested ``agent:``
+    subsection — the inverse of the load-time flattening — and any stale
+    flat ``agent_*`` keys under ``search:`` are removed. A value of
+    ``None`` removes the key. Returns the applied keys in request order.
+
+    Raises ``FileNotFoundError``/``OSError`` when the file is missing or not
+    writable.
+    """
+    import yaml
+
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raw = {}
+    section = raw.get("search")
+    if not isinstance(section, dict):
+        section = {}
+        raw["search"] = section
+
+    applied: list[str] = []
+    for key, value in updates.items():
+        sub_key = _AGENT_NESTED_INV.get(key)
+        if sub_key is not None:
+            section.pop(key, None)  # drop any stale flat agent_* key
+            agent = section.get("agent")
+            if not isinstance(agent, dict):
+                agent = {}
+                section["agent"] = agent
+            if value is None:
+                agent.pop(sub_key, None)
+            else:
+                agent[sub_key] = value
+        elif value is None:
+            section.pop(key, None)
+        else:
+            section[key] = value
+        applied.append(key)
+
+    agent = section.get("agent")
+    if isinstance(agent, dict) and not agent:
+        del section["agent"]
+
+    path.write_text(
+        yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8"
+    )
+    return applied

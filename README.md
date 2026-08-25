@@ -41,13 +41,22 @@ POST /v1/search
 
 GET /healthz → {"status": "ok", "agent_configured": bool,
                 "backends": {name: ready bool}}
+
+GET /v1/admin/manifest → 配置清单：分节字段（label/type/description）、
+                         当前值（secret 字段打码）、healthz 同款 status
+PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAML
+                         配置文件的 search: 段（agent.* 写回嵌套 agent: 子段），
+                         需重启生效
 ```
 
 - `sources` 为 `null` 时用配置里的 `default_tools`；只会选择当前可用的 backend。
 - `max_results` 夹取到 1..100。
-- 配置了 `search.service_token` 时，`/v1/search` 校验
+- 配置了 `search.service_token` 时，`/v1/search` 与 `/v1/admin/*` 校验
   `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
   不符返回 401；`/healthz` 始终开放，供探针使用。
+- `/v1/admin/*` 供 qatlasd 管理页代理调用：manifest 中 secret 字段永远打码，
+  更新里填打码串 / null / 空串表示"不修改"；配置文件缺失或只读挂载时 PUT
+  返回 500。
 - `agent: true` 且服务端已配置 LLM 时，返回里多一段 `conclusion`；agent 失败不会
   拖垮响应，而是记入 `errors["agent"]`。
 

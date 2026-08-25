@@ -14,10 +14,14 @@ Wire contract::
     GET /healthz -> {"status": "ok", "agent_configured": bool,
                      "backends": {name: ready bool}}
 
-Auth: when ``settings.service_token`` is set, ``/v1/search`` requires a
-matching ``Authorization: Bearer <token>`` header (the value matches qatlasd's
-``search.remote.token`` — qatlasd terminates user auth / metering and presents
-this shared token). ``/healthz`` stays open for load-balancer probes.
+    GET /v1/admin/manifest -> config sections + current values (secrets masked)
+    PUT /v1/admin/config   -> persist updates into the loaded YAML config
+
+Auth: when ``settings.service_token`` is set, ``/v1/search`` and
+``/v1/admin/*`` require a matching ``Authorization: Bearer <token>`` header
+(the value matches qatlasd's ``search.remote.token`` — qatlasd terminates
+user auth / metering and presents this shared token). ``/healthz`` stays
+open for load-balancer probes.
 
 The pipeline is deliberately thin: fan out to the selected available backends
 (``engine.run_direct``), cap the merged hits at ``max_results``, and — only
@@ -26,6 +30,7 @@ when ``agent`` is true — ask ``agent.conclude`` for a one-paragraph conclusion
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Header, HTTPException
@@ -37,6 +42,7 @@ from qatlas_search.backends import all_backends, select_backends
 from qatlas_search.config import Settings, get_settings
 from qatlas_search.engine import run_direct
 from qatlas_search.models import Paper, SearchQuery
+from qatlas_search.service.admin import register_admin_routes
 
 _MAX_RESULTS_CAP = 100
 
@@ -63,13 +69,22 @@ def _hit_dict(p: Paper) -> dict:
     }
 
 
-def create_app(settings: Optional[Settings] = None) -> FastAPI:
+def create_app(
+    settings: Optional[Settings] = None,
+    config_path: Optional[Path] = None,
+) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title="qatlas-search", version=__version__)
 
     def _check_token(authorization: Optional[str]) -> None:
         if settings.service_token and authorization != f"Bearer {settings.service_token}":
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+
+    def _status() -> dict:
+        return {
+            "agent_configured": settings.agent_configured(),
+            "backends": {b.name: b.available(settings) for b in all_backends()},
+        }
 
     @app.post("/v1/search")
     def search(req: SearchRequest, authorization: Optional[str] = Header(default=None)):
@@ -103,11 +118,15 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/healthz")
     def healthz():
-        return {
-            "status": "ok",
-            "agent_configured": settings.agent_configured(),
-            "backends": {b.name: b.available(settings) for b in all_backends()},
-        }
+        return {"status": "ok", **_status()}
+
+    register_admin_routes(
+        app,
+        settings=settings,
+        check_token=_check_token,
+        status=_status,
+        config_path=config_path,
+    )
 
     return app
 
