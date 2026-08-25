@@ -58,6 +58,11 @@ GET /healthz → {"status": "ok", "agent_configured": bool,
 1. `~/.qatlas/config.yaml`（单机 / 本地开发）
 2. `/etc/qatlas-search/config.yaml`（容器挂载点）
 
+> **与 qatlasd 同机部署时**：qatlasd 对 `config.yaml` 里的未知 key 严格报错，
+> 两者不能共用一个文件。把本服务的配置写到独立的 `~/.qatlas/search.yaml`，
+> 挂载为容器的 `/etc/qatlas-search/config.yaml`（见
+> `deploy/docker-compose.example.yaml`）。
+
 只读顶层的 `search:` 段；缺文件 / 缺段不报错，用内置默认值：
 
 ```yaml

@@ -16,8 +16,10 @@ services:
     image: qatlas-search:0.1.0
     restart: unless-stopped
     # 故意不做 ports 映射：仅 shared-infra 网络内可达，永不直接对公网开放。
+    # 注意：挂载的是本服务自己的配置文件（~/.qatlas/search.yaml），不是
+    # qatlasd 的 config.yaml——qatlasd 对未知 key 严格报错，两者不能共用一个文件。
     volumes:
-      - ~/.qatlas/config.yaml:/etc/qatlas-search/config.yaml:ro
+      - ~/.qatlas/search.yaml:/etc/qatlas-search/config.yaml:ro
     networks:
       - shared-infra
 
