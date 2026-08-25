@@ -131,12 +131,20 @@ def _run_server(args: argparse.Namespace) -> int:
         return 2
 
     payload: dict = {
-        "query": args.query,
+        # qatlasd's /api/search/agentic takes a standard SearchEntry
+        # ({text, max_results, ...}) plus the "agent" extension field.
+        "text": args.query,
         "max_results": args.max_results if args.max_results is not None else 10,
         "agent": args.agent,
     }
     if args.tools:
-        payload["sources"] = [t.strip() for t in args.tools.split(",") if t.strip()]
+        # Backend selection lives on the microservice (its own config);
+        # SearchEntry has no sources field, so --tools is direct-mode only.
+        print(
+            "# note: --tools is ignored in server mode (backend selection is "
+            "the microservice's config); use --direct to pick backends",
+            file=sys.stderr,
+        )
 
     try:
         resp = requests.post(
@@ -145,6 +153,15 @@ def _run_server(args: argparse.Namespace) -> int:
             headers={"Authorization": f"Bearer {token}"},
             timeout=_SERVER_TIMEOUT,
         )
+        if resp.status_code == 429:
+            data = resp.json()
+            usage = data.get("usage") or {}
+            print(
+                f"error: {data.get('detail', 'daily limit reached')} "
+                f"(today {usage.get('today', '?')}/{usage.get('limit', '?')})",
+                file=sys.stderr,
+            )
+            return 1
         resp.raise_for_status()
         data = resp.json()
     except Exception as exc:  # noqa: BLE001
@@ -160,8 +177,25 @@ def _run_server(args: argparse.Namespace) -> int:
         print(conclusion)
         print()
 
-    papers = [Paper(**hit) for hit in data.get("hits") or []]
+    # Anchored results: each entry is {paper_id, hit, created}; the hit
+    # carries the normalized paper fields, paper_id links the registry.
+    papers: list[Paper] = []
+    for r in data.get("results") or []:
+        hit = dict(r.get("hit") or {})
+        hit.setdefault("url", None)
+        p = Paper(**{k: v for k, v in hit.items() if k in Paper.model_fields})
+        if r.get("paper_id"):
+            p.url = p.url or f"{base.rstrip('/')}/zh/papers/{r['paper_id']}"
+        papers.append(p)
     _print_human(papers, args.top)
+
+    usage = data.get("usage") or {}
+    if usage:
+        print(
+            f"# usage today: {usage.get('today', '?')}/{usage.get('limit', '?')}"
+            f"  llm_tokens={usage.get('llm_tokens', 0)}",
+            file=sys.stderr,
+        )
 
     errors = data.get("errors") or {}
     if errors:
