@@ -1,0 +1,149 @@
+# qatlas-search — QuantumAtlas 的多源学术检索微服务
+
+> 面向学术检索的独立微服务：客户端发请求，服务端做 **multi-source fan-out**
+> （arXiv / OpenAlex / Semantic Scholar / Crossref / qatlasd 论文目录），按
+> **精准词项匹配 + 引用量**排序；可选地再让 LLM 对 top hits 写一段结论。
+> pipeline 刻意简单：不加 agent 就直接返回命中列表。
+
+与向量 RAG（`qatlas_rag`）并列的另一条检索路径：RAG 走向量相似度，本服务走
+**严格文本匹配**（标题 / 摘要 / 元数据精准词项）+ log(引用量) 加权，无需 GPU、
+无需向量库。
+
+## 架构
+
+```
+客户端 (qatlas-search CLI / qatlas 插件 / web)
+        │
+        ▼
+   qatlasd ── 用户 auth、计量、身份锚定都在这里完成
+        │  Authorization: Bearer <search.remote.token>
+        ▼
+ qatlas-search (本服务) ── fan-out 到各学术数据源，可选 LLM 总结
+        │
+        ▼
+ arXiv / OpenAlex / Semantic Scholar / Crossref / qatlasd 论文目录 (catalog)
+```
+
+本服务**只接受内部网络请求**（compose 示例不做任何 ports 映射），用共享的
+`service_token` 校验调用方；用户级鉴权、配额计量、论文身份锚定均由 qatlasd 负责。
+
+## Wire 契约
+
+```
+POST /v1/search
+  请求:  {"query": str, "max_results": int = 10,
+          "sources": [str] | null, "agent": bool = false}
+  响应:  {"hits": [{title, authors, year, doi, arxiv_id, url,
+                    venue, citations, source, score}],
+          "conclusion": str | null,
+          "usage": {"llm_tokens": int},
+          "errors": {backend: msg}}
+
+GET /healthz → {"status": "ok", "agent_configured": bool,
+                "backends": {name: ready bool}}
+```
+
+- `sources` 为 `null` 时用配置里的 `default_tools`；只会选择当前可用的 backend。
+- `max_results` 夹取到 1..100。
+- 配置了 `search.service_token` 时，`/v1/search` 校验
+  `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
+  不符返回 401；`/healthz` 始终开放，供探针使用。
+- `agent: true` 且服务端已配置 LLM 时，返回里多一段 `conclusion`；agent 失败不会
+  拖垮响应，而是记入 `errors["agent"]`。
+
+## 配置
+
+独立的 YAML（不依赖 qatlas 主包），按顺序取第一个存在的文件：
+
+1. `~/.qatlas/config.yaml`（单机 / 本地开发）
+2. `/etc/qatlas-search/config.yaml`（容器挂载点）
+
+只读顶层的 `search:` 段；缺文件 / 缺段不报错，用内置默认值：
+
+```yaml
+search:
+  # --- 第三方数据源（均可选）---
+  semantic_scholar_api_key:        # 提高 S2 速率上限
+  openalex_email: you@example.com  # 进 OpenAlex polite pool
+  crossref_email: you@example.com  # 进 Crossref polite pool
+
+  # --- catalog backend（qatlasd 论文目录）---
+  server_url: http://qatlasd:8090
+  token: <qatlasd-side token>
+
+  # --- 服务层 ---
+  service_token: <与 qatlasd 的 search.remote.token 同值>
+  service_port: 8600
+
+  # --- 可选 LLM 总结（OpenAI 兼容端点；也可平铺成 agent_enabled 等字段）---
+  agent:
+    enabled: true
+    base_url: https://llm.example.com/v1
+    api_key: sk-...
+    model: my-model
+    max_tokens: 1024
+
+  # --- 工具选择与排序 ---
+  default_tools: arxiv,openalex,semantic_scholar,catalog
+  max_results_per_tool: 10
+  request_timeout: 20.0
+  weight_lexical: 1.0    # 排序权重：词项匹配（标题命中 > 摘要命中，引号短语逐字加权）
+  weight_citation: 0.6   # 排序权重：log(引用量) 集合内 min-max 归一
+  weight_recency: 0.2    # 排序权重：时效
+```
+
+LLM 调用是用 `requests` 直发 `{base_url}/chat/completions`，**不依赖** openai /
+anthropic SDK。
+
+## 本地开发
+
+```bash
+uv sync --extra dev
+uv run pytest -q                 # 默认全离线；真打外网的用例标了 network，需 -m network 显式开启
+uv run uvicorn qatlas_search.service.app:app --port 8600
+```
+
+## CLI
+
+`qatlas-search` 默认是 **server 模式**：POST 到 qatlasd 的
+`/api/search/agentic`（由 qatlasd 代理到本服务）。server/token 解析顺序：
+`--server`/`--token` flag → qatlas 客户端 auth（`qatlas auth login`，惰性 import，
+没装 qatlas 也不报错）→ `~/.config/qatlas/config.yaml` 顶层 `server_url`/`token`。
+
+```bash
+qatlas-search "surface code threshold"            # server 模式，默认带 agent 总结
+qatlas-search "VQE ansatz" --no-agent --max-results 5
+qatlas-search --list-tools                        # 列出 backend 及本地可用性
+```
+
+### --direct 模式
+
+```bash
+qatlas-search --direct '"quantum supremacy" sampling' --tools arxiv,openalex --json
+```
+
+`--direct` 在本进程内直连各学术数据源（`engine.run_direct`）。注意其性质：
+**自带 key、不经过 qatlasd、不计量、不做身份锚定**——适合本地开发与调试，
+不作为受控环境的入口。
+
+## 部署
+
+```bash
+cp deploy/docker-compose.example.yaml deploy/docker-compose.yaml
+docker compose -f deploy/docker-compose.yaml up -d --build
+```
+
+示例 compose 把服务接入外部 `shared-infra` 网络，**不做 ports 映射**（只允许
+网络内访问，流量一律经 qatlasd 进入），并以只读方式挂载
+`~/.qatlas/config.yaml` 到 `/etc/qatlas-search/config.yaml`。
+
+## 测试
+
+```bash
+uv run pytest -q
+```
+
+离线覆盖：各 backend 的 `_parse`（固定 fixture）、catalog 的请求形状（mock
+requests）、排序与去重、config 加载（含嵌套 agent 段拍平）、agent（mock LLM
+端点）、FastAPI 服务（TestClient + 假 backend：命中形状 / agent 开关 / token
+401 / healthz）。带 `network` 标记的 live 用例默认跳过。

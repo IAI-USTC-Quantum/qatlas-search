@@ -1,0 +1,26 @@
+# qatlas-search 部署示例：只接入内部共享网络，不暴露任何公网端口。
+#
+# 使用方式：
+#   cp deploy/docker-compose.example.yaml deploy/docker-compose.yaml
+#   docker compose -f deploy/docker-compose.yaml up -d --build
+#
+# 客户端流量一律经由 qatlasd 代理（auth / 计量 / 身份锚定在 qatlasd 侧完成），
+# 本服务只接受 shared-infra 网络内的请求；service_token 与 qatlasd 侧
+# `search.remote.token` 保持同值。
+
+name: qatlas-search
+
+services:
+  qatlas-search:
+    build: ..
+    image: qatlas-search:0.1.0
+    restart: unless-stopped
+    # 故意不做 ports 映射：仅 shared-infra 网络内可达，永不直接对公网开放。
+    volumes:
+      - ~/.qatlas/config.yaml:/etc/qatlas-search/config.yaml:ro
+    networks:
+      - shared-infra
+
+networks:
+  shared-infra:
+    external: true

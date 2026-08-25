@@ -1,0 +1,157 @@
+"""Offline tests for the FastAPI service (TestClient + fake backends)."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from qatlas_search.backends.base import COST_FAST, Backend
+from qatlas_search.config import Settings
+from qatlas_search.models import Paper, SearchQuery
+from qatlas_search.service import app as service_app
+from qatlas_search.service.app import create_app
+
+
+class FakeBackend(Backend):
+    """Returns two fixed hits; never touches the network."""
+
+    name = "fake"
+    requires_key = False
+    cost_tier = COST_FAST
+
+    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
+        return [
+            Paper(
+                title="Surface code thresholds",
+                authors=["Ada Lovelace"],
+                year=2024,
+                citations=42,
+                doi="10.1/sc",
+                url="http://x/1",
+                venue="PRX Quantum",
+                source=self.name,
+                score=1.5,
+            ),
+            Paper(title="Lattice surgery primer", source=self.name, score=0.5),
+        ]
+
+
+@pytest.fixture()
+def settings() -> Settings:
+    return Settings(service_token="secret", default_tools="fake")
+
+
+@pytest.fixture()
+def client(settings, monkeypatch) -> TestClient:
+    monkeypatch.setattr(
+        service_app, "select_backends", lambda names, s, **kw: [FakeBackend()]
+    )
+    monkeypatch.setattr(service_app, "all_backends", lambda: [FakeBackend()])
+    return TestClient(create_app(settings))
+
+
+_AUTH = {"Authorization": "Bearer secret"}
+
+
+def test_healthz_open_and_reports_backends(client) -> None:
+    # No Authorization header — /healthz is unauthenticated by design.
+    resp = client.get("/healthz")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["agent_configured"] is False
+    assert body["backends"] == {"fake": True}
+
+
+def test_search_requires_bearer_token(client) -> None:
+    payload = {"query": "surface code"}
+    assert client.post("/v1/search", json=payload).status_code == 401
+    assert (
+        client.post("/v1/search", json=payload, headers={"Authorization": "Bearer wrong"})
+        .status_code
+        == 401
+    )
+    assert client.post("/v1/search", json=payload, headers=_AUTH).status_code == 200
+
+
+def test_search_without_token_configured_is_open(monkeypatch) -> None:
+    monkeypatch.setattr(
+        service_app, "select_backends", lambda names, s, **kw: [FakeBackend()]
+    )
+    client = TestClient(create_app(Settings(default_tools="fake")))
+    resp = client.post("/v1/search", json={"query": "surface code"})
+    assert resp.status_code == 200
+
+
+def test_search_hit_shape_and_defaults(client) -> None:
+    resp = client.post("/v1/search", json={"query": "surface code"}, headers=_AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert set(body) == {"hits", "conclusion", "usage", "errors"}
+    assert body["conclusion"] is None
+    assert body["usage"] == {"llm_tokens": 0}
+    assert body["errors"] == {}
+    hit = body["hits"][0]
+    assert set(hit) == {
+        "title",
+        "authors",
+        "year",
+        "doi",
+        "arxiv_id",
+        "url",
+        "venue",
+        "citations",
+        "source",
+        "score",
+    }
+    assert hit["title"] == "Surface code thresholds"
+    assert hit["source"] == "fake"
+
+
+def test_max_results_is_clamped(client) -> None:
+    resp = client.post(
+        "/v1/search", json={"query": "q", "max_results": 1}, headers=_AUTH
+    )
+    assert len(resp.json()["hits"]) == 1
+    # 0 and absurd values are clamped into 1..100, not 422s.
+    resp = client.post(
+        "/v1/search", json={"query": "q", "max_results": 0}, headers=_AUTH
+    )
+    assert len(resp.json()["hits"]) == 1
+    resp = client.post(
+        "/v1/search", json={"query": "q", "max_results": 10_000}, headers=_AUTH
+    )
+    assert resp.status_code == 200
+
+
+def test_agent_off_never_calls_conclude(client, monkeypatch) -> None:
+    def fail(*a, **kw):
+        raise AssertionError("conclude() must not run when agent is false")
+
+    monkeypatch.setattr(service_app, "conclude", fail)
+    resp = client.post("/v1/search", json={"query": "q"}, headers=_AUTH)
+    assert resp.json()["conclusion"] is None
+
+
+def test_agent_on_returns_conclusion_and_tokens(client, monkeypatch, settings) -> None:
+    monkeypatch.setattr(service_app, "conclude", lambda q, papers, s: ("总结：…", 321))
+    resp = client.post(
+        "/v1/search", json={"query": "q", "agent": True}, headers=_AUTH
+    )
+    body = resp.json()
+    assert body["conclusion"] == "总结：…"
+    assert body["usage"] == {"llm_tokens": 321}
+
+
+def test_agent_failure_is_recorded_in_errors(client, monkeypatch, settings) -> None:
+    # conclude() returned nothing although the agent is configured.
+    monkeypatch.setattr(service_app, "conclude", lambda q, papers, s: (None, 0))
+    monkeypatch.setattr(
+        Settings, "agent_configured", lambda self: True, raising=False
+    )
+    resp = client.post(
+        "/v1/search", json={"query": "q", "agent": True}, headers=_AUTH
+    )
+    body = resp.json()
+    assert body["conclusion"] is None
+    assert "agent" in body["errors"]

@@ -1,0 +1,116 @@
+"""FastAPI app: multi-source search + optional LLM conclusion, over HTTP.
+
+Wire contract::
+
+    POST /v1/search
+      request:  {"query": str, "max_results": int = 10,
+                 "sources": [str] | null, "agent": bool = false}
+      response: {"hits": [{title, authors, year, doi, arxiv_id, url,
+                           venue, citations, source, score}],
+                 "conclusion": str | null,
+                 "usage": {"llm_tokens": int},
+                 "errors": {backend: msg}}
+
+    GET /healthz -> {"status": "ok", "agent_configured": bool,
+                     "backends": {name: ready bool}}
+
+Auth: when ``settings.service_token`` is set, ``/v1/search`` requires a
+matching ``Authorization: Bearer <token>`` header (the value matches qatlasd's
+``search.remote.token`` — qatlasd terminates user auth / metering and presents
+this shared token). ``/healthz`` stays open for load-balancer probes.
+
+The pipeline is deliberately thin: fan out to the selected available backends
+(``engine.run_direct``), cap the merged hits at ``max_results``, and — only
+when ``agent`` is true — ask ``agent.conclude`` for a one-paragraph conclusion.
+"""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel
+
+from qatlas_search import __version__
+from qatlas_search.agent import conclude
+from qatlas_search.backends import all_backends, select_backends
+from qatlas_search.config import Settings, get_settings
+from qatlas_search.engine import run_direct
+from qatlas_search.models import Paper, SearchQuery
+
+_MAX_RESULTS_CAP = 100
+
+
+class SearchRequest(BaseModel):
+    query: str
+    max_results: int = 10
+    sources: Optional[list[str]] = None
+    agent: bool = False
+
+
+def _hit_dict(p: Paper) -> dict:
+    return {
+        "title": p.title,
+        "authors": p.authors,
+        "year": p.year,
+        "doi": p.doi,
+        "arxiv_id": p.arxiv_id,
+        "url": p.url,
+        "venue": p.venue,
+        "citations": p.citations,
+        "source": p.source,
+        "score": round(p.score, 4),
+    }
+
+
+def create_app(settings: Optional[Settings] = None) -> FastAPI:
+    settings = settings or get_settings()
+    app = FastAPI(title="qatlas-search", version=__version__)
+
+    def _check_token(authorization: Optional[str]) -> None:
+        if settings.service_token and authorization != f"Bearer {settings.service_token}":
+            raise HTTPException(status_code=401, detail="invalid or missing bearer token")
+
+    @app.post("/v1/search")
+    def search(req: SearchRequest, authorization: Optional[str] = Header(default=None)):
+        _check_token(authorization)
+        max_results = min(max(req.max_results, 1), _MAX_RESULTS_CAP)
+        names = req.sources if req.sources is not None else settings.default_tool_list()
+        backends = select_backends(names, settings, only_available=True)
+
+        query = SearchQuery.parse(req.query, max_results=settings.max_results_per_tool)
+        outcome = run_direct(query, backends, settings)
+        hits = outcome.papers[:max_results]
+
+        errors = dict(outcome.errors)
+        conclusion: Optional[str] = None
+        llm_tokens = 0
+        if req.agent:
+            try:
+                conclusion, llm_tokens = conclude(req.query, hits, settings)
+                if conclusion is None and settings.agent_configured():
+                    # Configured but failed: surface it instead of a silent null.
+                    errors["agent"] = "agent conclusion unavailable"
+            except Exception as exc:  # noqa: BLE001 - conclude() never raises; belt and suspenders
+                errors["agent"] = f"{type(exc).__name__}: {exc}"
+
+        return {
+            "hits": [_hit_dict(p) for p in hits],
+            "conclusion": conclusion,
+            "usage": {"llm_tokens": llm_tokens},
+            "errors": errors,
+        }
+
+    @app.get("/healthz")
+    def healthz():
+        return {
+            "status": "ok",
+            "agent_configured": settings.agent_configured(),
+            "backends": {b.name: b.available(settings) for b in all_backends()},
+        }
+
+    return app
+
+
+# Module-level app for ``uvicorn qatlas_search.service.app:app``.
+app = create_app()
