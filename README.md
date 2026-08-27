@@ -142,14 +142,31 @@ qatlas-search --direct '"quantum supremacy" sampling' --tools arxiv,openalex --j
 
 ## 部署
 
+镜像由本仓库的 release 流水线发布到 ghcr（`VERSION` 文件 + `v*.*.*` tag
+触发，见 `.github/workflows/release.yml`），部署机只 pull 不 build：
+
 ```bash
 cp deploy/docker-compose.example.yaml deploy/docker-compose.yaml
-docker compose -f deploy/docker-compose.yaml up -d --build
+# 显式 pin 版本（勿用 latest，保证可回滚）
+export QATLAS_SEARCH_VERSION=v0.1.0
+docker compose -f deploy/docker-compose.yaml pull
+docker compose -f deploy/docker-compose.yaml up -d
+```
+
+发布一个新版本：
+
+```bash
+echo "X.Y.Z" > VERSION
+git add VERSION && git commit -m "bump: version → X.Y.Z"
+git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin master vX.Y.Z
 ```
 
 示例 compose 把服务接入外部 `shared-infra` 网络，**不做 ports 映射**（只允许
 网络内访问，流量一律经 qatlasd 进入），并以只读方式挂载
 `~/.qatlas/config.yaml` 到 `/etc/qatlas-search/config.yaml`。
+
+本地开发时仍可以 `docker build -t qatlas-search:local .` 自建镜像，但这不是
+发布路径——线上只允许来自 ghcr 的镜像。
 
 ## 测试
 
