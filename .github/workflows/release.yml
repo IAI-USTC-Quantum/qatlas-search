@@ -124,8 +124,16 @@ jobs:
       #
       #   gh attestation verify oci://ghcr.io/iai-ustc-quantum/qatlas-search:<tag> \
       #     --repo IAI-USTC-Quantum/qatlas-search
+      #
+      # continue-on-error: attestations on PRIVATE repos require a paid
+      # org feature; while this repo is private the step fails with
+      # "Feature not available" — that must not fail the release (the
+      # image is already pushed at this point). If the org plan is
+      # upgraded or the repo goes public, the step starts passing on its
+      # own.
       - name: Attest image build provenance
         uses: actions/attest-build-provenance@v3
+        continue-on-error: true
         with:
           subject-name: ghcr.io/iai-ustc-quantum/qatlas-search
           subject-digest: ${{ steps.build.outputs.digest }}
