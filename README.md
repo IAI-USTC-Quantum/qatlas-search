@@ -27,7 +27,7 @@
 本服务**只接受内部网络请求**（compose 示例不做任何 ports 映射），用共享的
 `service_token` 校验调用方；用户级鉴权、配额计量、论文身份锚定均由 qatlasd 负责。
 
-## Wire 契约
+## 接口协议
 
 ```
 POST /v1/search
