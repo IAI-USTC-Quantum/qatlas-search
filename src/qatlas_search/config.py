@@ -21,7 +21,9 @@ The LLM conclusion can be configured either flat (``agent_enabled``,
         api_key: sk-...
         model: my-model
 
-which is flattened onto the same ``agent_*`` fields at load time.
+which is flattened onto the same ``agent_*`` fields at load time. The
+``rag:`` backend section (``rag: {enabled, url, token, timeout}``) works the
+same way, flattening onto ``rag_*`` fields.
 
 No env vars, no ``.env``. Tests construct ``Settings(...)`` directly or pass an
 explicit path list to :func:`get_settings`.
@@ -47,6 +49,14 @@ class Settings(BaseModel):
     # --- catalog backend: qatlasd base URL + bearer token ---
     server_url: Optional[str] = None
     token: Optional[str] = None
+
+    # --- rag backend: qatlas-rag semantic retrieval service ---
+    # Off by default; needs the service URL and bearer token to be selectable.
+    rag_enabled: bool = False
+    rag_url: Optional[str] = None
+    rag_token: Optional[str] = None
+    # Per-request timeout for qatlas-rag; None falls back to request_timeout.
+    rag_timeout: Optional[float] = None
 
     # --- service layer ---
     # Shared bearer token for /v1/search. Must match qatlasd's
@@ -89,13 +99,23 @@ class Settings(BaseModel):
 
 _FIELDS = set(Settings.model_fields)
 
-# Nested ``agent:`` section keys -> flat Settings field names.
-_AGENT_NESTED = {
-    "enabled": "agent_enabled",
-    "base_url": "agent_base_url",
-    "api_key": "agent_api_key",
-    "model": "agent_model",
-    "max_tokens": "agent_max_tokens",
+# Nested section keys -> flat Settings field names (``agent:`` and ``rag:``
+# subsections of ``search:`` are flattened onto the ``agent_*`` / ``rag_*``
+# fields at load time).
+_NESTED_SECTIONS = {
+    "agent": {
+        "enabled": "agent_enabled",
+        "base_url": "agent_base_url",
+        "api_key": "agent_api_key",
+        "model": "agent_model",
+        "max_tokens": "agent_max_tokens",
+    },
+    "rag": {
+        "enabled": "rag_enabled",
+        "url": "rag_url",
+        "token": "rag_token",
+        "timeout": "rag_timeout",
+    },
 }
 
 
@@ -124,10 +144,11 @@ def _read_search_section(path: Path) -> dict[str, Any]:
         return {}
     data: dict[str, Any] = {}
     for key, value in section.items():
-        if key == "agent" and isinstance(value, dict):
-            # Flatten the nested agent section onto the agent_* fields.
+        nested = _NESTED_SECTIONS.get(key)
+        if nested is not None and isinstance(value, dict):
+            # Flatten the nested section onto the corresponding flat fields.
             for sub_key, sub_value in value.items():
-                field = _AGENT_NESTED.get(sub_key)
+                field = nested.get(sub_key)
                 if field is None:
                     continue
                 coerced = _coerce(sub_value)
@@ -169,7 +190,13 @@ def get_config_path(paths: Optional[list[Path]] = None) -> Optional[Path]:
     return None
 
 
-_AGENT_NESTED_INV = {field: sub for sub, field in _AGENT_NESTED.items()}
+# Flat field name -> (nested section, sub key); the inverse of the load-time
+# flattening, used to write updates back into the nested subsections.
+_NESTED_INV = {
+    field: (section, sub)
+    for section, mapping in _NESTED_SECTIONS.items()
+    for sub, field in mapping.items()
+}
 
 
 def write_config_updates(updates: dict[str, Any], path: Path) -> list[str]:
@@ -177,10 +204,11 @@ def write_config_updates(updates: dict[str, Any], path: Path) -> list[str]:
 
     The whole file is rewritten with PyYAML, so comments and formatting are
     lost; every section other than ``search:`` is preserved verbatim.
-    ``agent_*`` fields are written back into the nested ``agent:``
-    subsection — the inverse of the load-time flattening — and any stale
-    flat ``agent_*`` keys under ``search:`` are removed. A value of
-    ``None`` removes the key. Returns the applied keys in request order.
+    ``agent_*`` / ``rag_*`` fields are written back into the nested
+    ``agent:`` / ``rag:`` subsections — the inverse of the load-time
+    flattening — and any stale flat ``agent_*`` / ``rag_*`` keys under
+    ``search:`` are removed. A value of ``None`` removes the key. Returns
+    the applied keys in request order.
 
     Raises ``FileNotFoundError``/``OSError`` when the file is missing or not
     writable.
@@ -197,26 +225,28 @@ def write_config_updates(updates: dict[str, Any], path: Path) -> list[str]:
 
     applied: list[str] = []
     for key, value in updates.items():
-        sub_key = _AGENT_NESTED_INV.get(key)
-        if sub_key is not None:
-            section.pop(key, None)  # drop any stale flat agent_* key
-            agent = section.get("agent")
-            if not isinstance(agent, dict):
-                agent = {}
-                section["agent"] = agent
+        nested = _NESTED_INV.get(key)
+        if nested is not None:
+            section_name, sub_key = nested
+            section.pop(key, None)  # drop any stale flat key
+            subsection = section.get(section_name)
+            if not isinstance(subsection, dict):
+                subsection = {}
+                section[section_name] = subsection
             if value is None:
-                agent.pop(sub_key, None)
+                subsection.pop(sub_key, None)
             else:
-                agent[sub_key] = value
+                subsection[sub_key] = value
         elif value is None:
             section.pop(key, None)
         else:
             section[key] = value
         applied.append(key)
 
-    agent = section.get("agent")
-    if isinstance(agent, dict) and not agent:
-        del section["agent"]
+    for section_name in _NESTED_SECTIONS:
+        subsection = section.get(section_name)
+        if isinstance(subsection, dict) and not subsection:
+            del section[section_name]
 
     path.write_text(
         yaml.safe_dump(raw, sort_keys=False, allow_unicode=True), encoding="utf-8"

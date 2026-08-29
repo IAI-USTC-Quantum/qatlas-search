@@ -72,6 +72,49 @@ def test_flat_agent_fields_also_accepted(tmp_path) -> None:
     assert s.agent_max_tokens == 1024  # default
 
 
+def test_nested_rag_section_is_flattened(tmp_path) -> None:
+    f = tmp_path / "config.yaml"
+    f.write_text(
+        "search:\n"
+        "  rag:\n"
+        "    enabled: true\n"
+        "    url: http://qatlas-rag:8700\n"
+        "    token: rag-secret\n"
+        "    timeout: 30.0\n",
+        encoding="utf-8",
+    )
+    s = get_settings(paths=[f])
+    assert s.rag_enabled is True
+    assert s.rag_url == "http://qatlas-rag:8700"
+    assert s.rag_token == "rag-secret"
+    assert s.rag_timeout == 30.0
+
+
+def test_rag_defaults_to_disabled(tmp_path) -> None:
+    s = get_settings(paths=[tmp_path / "absent.yaml"])
+    assert s.rag_enabled is False
+    assert s.rag_url is None
+    assert s.rag_token is None
+    assert s.rag_timeout is None
+
+
+def test_rag_updates_write_back_into_nested_section(tmp_path) -> None:
+    f = tmp_path / "config.yaml"
+    f.write_text("search:\n  service_port: 8600\n", encoding="utf-8")
+    applied = cfg.write_config_updates(
+        {"rag_enabled": True, "rag_url": "http://rag:8700", "rag_token": "t"}, f
+    )
+    assert applied == ["rag_enabled", "rag_url", "rag_token"]
+    import yaml
+
+    section = yaml.safe_load(f.read_text(encoding="utf-8"))["search"]
+    assert section["rag"] == {"enabled": True, "url": "http://rag:8700", "token": "t"}
+    assert "rag_enabled" not in section  # no stale flat key
+    # ...and the file still loads into matching Settings.
+    s = get_settings(paths=[f])
+    assert s.rag_enabled is True and s.rag_url == "http://rag:8700"
+
+
 def test_first_existing_path_wins(tmp_path) -> None:
     first = tmp_path / "a.yaml"
     second = tmp_path / "b.yaml"

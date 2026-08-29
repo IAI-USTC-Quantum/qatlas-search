@@ -1,13 +1,14 @@
 # qatlas-search — QuantumAtlas 的多源学术检索微服务
 
 > 面向学术检索的独立微服务：客户端发请求，服务端做 **multi-source fan-out**
-> （arXiv / OpenAlex / Semantic Scholar / Crossref / qatlasd 论文目录），按
-> **精准词项匹配 + 引用量**排序；可选地再让 LLM 对 top hits 写一段结论。
-> pipeline 刻意简单：不加 agent 就直接返回命中列表。
+> （arXiv / OpenAlex / Semantic Scholar / Crossref / qatlasd 论文目录 /
+> qatlas-rag 语义检索），按 **精准词项匹配 + 引用量**排序；可选地再让 LLM 对
+> top hits 写一段结论。pipeline 刻意简单：不加 agent 就直接返回命中列表。
 
 与向量 RAG（`qatlas_rag`）并列的另一条检索路径：RAG 走向量相似度，本服务走
 **严格文本匹配**（标题 / 摘要 / 元数据精准词项）+ log(引用量) 加权，无需 GPU、
-无需向量库。
+无需向量库。qatlas-rag 服务也可以作为一个 fan-out 源接入本服务（`rag` backend，
+默认关闭，见下文"对 qatlas-rag 的依赖"）。
 
 ## 架构
 
@@ -22,6 +23,7 @@
         │
         ▼
  arXiv / OpenAlex / Semantic Scholar / Crossref / qatlasd 论文目录 (catalog)
+   / qatlas-rag 语义检索 (rag)
 ```
 
 本服务**只接受内部网络请求**（compose 示例不做任何 ports 映射），用共享的
@@ -85,6 +87,13 @@ search:
   server_url: http://qatlasd:8090
   token: <qatlasd-side token>
 
+  # --- rag backend（qatlas-rag 语义检索；默认关闭，详见下文"对 qatlas-rag 的依赖"）---
+  rag:
+    enabled: true
+    url: http://qatlas-rag:8801
+    token: <qatlas-rag-side token>
+    timeout: 30.0                # 可选；缺省回落到 request_timeout
+
   # --- 服务层 ---
   service_token: <与 qatlasd 的 search.remote.token 同值>
   service_port: 8600
@@ -108,6 +117,27 @@ search:
 
 LLM 调用是用 `requests` 直发 `{base_url}/chat/completions`，**不依赖** openai /
 anthropic SDK。
+
+## 对 qatlas-rag 的依赖
+
+`rag` backend 由独立部署的 qatlas-rag 服务提供（GPU 节点，bge-m3 hybrid 检索本地
+论文语料），本服务只作为调用方接入它，不内嵌任何向量检索实现。qatlas-rag 提供的
+接口协议为：`POST {url}/v1/retrieve`（`Authorization: Bearer {token}`，请求体
+`{"query": str, "max_results": int}`，响应 `{"hits": [...], "errors": {...}}`，
+hit 字段与本服务 `/v1/search` 的 hit 一致且 `source` 为 `"rag"`），另有
+`GET {url}/healthz` 供就绪探测。
+
+接入方法是在配置里声明依赖（见上文配置示例的 `rag:` 段）：`enabled: true` 加上
+`url` 与 `token` 三者齐备时 backend 才可用，`/healthz` 的 `backends.rag` 就绪位
+据此报告；未启用或配置不全时该位为 `false`，行为与其他可选 backend（如 catalog）
+一致。`timeout` 可单独覆盖 rag 请求的超时，缺省回落到 `request_timeout`。rag 的
+超时、非 2xx 与网络错误都记入响应的 `errors["rag"]`，不影响其他源的命中。注意
+`default_tools` 默认不含 `rag`：启用后还需把 `rag` 加进 `default_tools`，或在
+请求的 `sources` 里显式指定。
+
+版本化说明：本服务自当前版本（v0.1.0）起提供 `rag` backend，并要求 qatlas-rag
+侧实施上述 `/v1/retrieve` 接口协议；qatlas-rag 独立版本化、独立部署，升级任一方
+时只需保持该接口协议不变。
 
 ## 本地开发
 
@@ -174,7 +204,8 @@ git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin master vX.Y.Z
 uv run pytest -q
 ```
 
-离线覆盖：各 backend 的 `_parse`（固定 fixture）、catalog 的请求形状（mock
-requests）、排序与去重、config 加载（含嵌套 agent 段拍平）、agent（mock LLM
-端点）、FastAPI 服务（TestClient + 假 backend：命中形状 / agent 开关 / token
-401 / healthz）。带 `network` 标记的 live 用例默认跳过。
+离线覆盖：各 backend 的 `_parse`（固定 fixture）、catalog 与 rag 的请求形状
+（mock requests）、rag 的故障隔离与就绪位、排序与去重、config 加载（含嵌套
+agent/rag 段拍平）、agent（mock LLM 端点）、FastAPI 服务（TestClient + 假
+backend：命中形状 / agent 开关 / token 401 / healthz）。带 `network` 标记的
+live 用例默认跳过。

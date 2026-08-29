@@ -14,11 +14,11 @@ Wire contract::
       response: {"applied": [field], "restart_required": true}
 
 Both endpoints share the bearer-token guard of ``/v1/search``. Secret fields
-(``token``, ``service_token``, ``*_api_key``) are masked in the manifest and a
-masked/null/empty value in an update means "leave unchanged". Updates are
-persisted into the YAML file the running process loaded (nested ``agent.*``
-fields go back into the ``agent:`` subsection); a restart is required for
-changes to take effect.
+(``token``, ``service_token``, ``rag_token``, ``*_api_key``) are masked in the
+manifest and a masked/null/empty value in an update means "leave unchanged".
+Updates are persisted into the YAML file the running process loaded (nested
+``agent.*`` / ``rag.*`` fields go back into their subsections); a restart is
+required for changes to take effect.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ _SECRET_MASK = "••••••••"
 
 
 def _is_secret(key: str) -> bool:
-    return key in ("token", "service_token") or key.endswith("_api_key")
+    return key in ("token", "service_token", "rag_token") or key.endswith("_api_key")
 
 
 def _base_type(annotation: Any) -> Any:
@@ -68,9 +68,10 @@ _SECTIONS = [
     ("general", "General", "Service behaviour and request budget.", [
         "service_port", "default_tools", "max_results_per_tool", "request_timeout",
     ]),
-    ("backends", "Backends", "Third-party data sources and the qatlasd catalog.", [
+    ("backends", "Backends", "Third-party data sources, the qatlasd catalog, and qatlas-rag.", [
         "semantic_scholar_api_key", "openalex_email", "crossref_email",
-        "server_url", "token",
+        "server_url", "token", "rag_enabled", "rag_url", "rag_token",
+        "rag_timeout",
     ]),
     ("agent", "Agent", "Optional LLM conclusion over the top hits (OpenAI-compatible).", [
         "agent_enabled", "agent_base_url", "agent_api_key", "agent_model",
@@ -90,6 +91,10 @@ _FIELD_META = {
     "crossref_email": ("Crossref email", "Contact email for the Crossref polite pool."),
     "server_url": ("qatlasd URL", "Base URL of the qatlasd paper catalog backend."),
     "token": ("qatlasd token", "Bearer token for the qatlasd paper catalog backend."),
+    "rag_enabled": ("RAG enabled", "Enable the qatlas-rag semantic retrieval backend."),
+    "rag_url": ("qatlas-rag URL", "Base URL of the qatlas-rag retrieval service."),
+    "rag_token": ("qatlas-rag token", "Bearer token for the qatlas-rag retrieval service."),
+    "rag_timeout": ("qatlas-rag timeout", "Per-request timeout for qatlas-rag in seconds (falls back to request_timeout)."),
     "service_token": ("Service token", "Shared bearer token for /v1/search and /v1/admin/*; must match qatlasd's search.remote.token."),
     "service_port": ("Service port", "Port the service listens on."),
     "agent_enabled": ("Agent enabled", "Enable the optional LLM conclusion over the top hits."),

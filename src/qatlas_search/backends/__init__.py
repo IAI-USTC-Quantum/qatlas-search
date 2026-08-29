@@ -18,6 +18,7 @@ from qatlas_search.backends.base import Backend
 from qatlas_search.backends.catalog import CatalogBackend
 from qatlas_search.backends.crossref import CrossrefBackend
 from qatlas_search.backends.openalex import OpenAlexBackend
+from qatlas_search.backends.rag import RagBackend
 from qatlas_search.backends.semantic_scholar import SemanticScholarBackend
 from qatlas_search.config import Settings
 
@@ -30,6 +31,7 @@ _REGISTRY: dict[str, Backend] = {
         SemanticScholarBackend(),
         CrossrefBackend(),
         CatalogBackend(),
+        RagBackend(),
     )
 }
 
