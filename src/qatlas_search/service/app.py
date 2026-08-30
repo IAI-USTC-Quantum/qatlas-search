@@ -57,6 +57,7 @@ class SearchRequest(BaseModel):
 def _hit_dict(p: Paper) -> dict:
     return {
         "title": p.title,
+        "abstract": p.abstract,
         "authors": p.authors,
         "year": p.year,
         "doi": p.doi,

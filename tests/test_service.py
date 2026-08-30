@@ -94,6 +94,7 @@ def test_search_hit_shape_and_defaults(client) -> None:
     hit = body["hits"][0]
     assert set(hit) == {
         "title",
+        "abstract",
         "authors",
         "year",
         "doi",
