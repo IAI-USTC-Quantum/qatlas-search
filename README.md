@@ -135,7 +135,7 @@ hit 字段与本服务 `/v1/search` 的 hit 一致且 `source` 为 `"rag"`），
 `default_tools` 默认不含 `rag`：启用后还需把 `rag` 加进 `default_tools`，或在
 请求的 `sources` 里显式指定。
 
-版本化说明：本服务自当前版本（v0.1.0）起提供 `rag` backend，并要求 qatlas-rag
+版本化说明：本服务自 v0.2.0 起提供 `rag` backend，并要求 qatlas-rag
 侧实施上述 `/v1/retrieve` 接口协议；qatlas-rag 独立版本化、独立部署，升级任一方
 时只需保持该接口协议不变。
 
