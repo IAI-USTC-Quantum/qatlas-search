@@ -31,7 +31,12 @@ def _reconstruct_abstract(inverted: dict | None) -> str | None:
 
 class OpenAlexBackend(Backend):
     name = "openalex"
+    label = "OpenAlex"
+    # Keyless use is metered to a tiny daily budget since 2025; a free
+    # account key (per-user via qatlasd, or openalex_api_key here) raises
+    # it, but the backend stays selectable without one.
     requires_key = False
+    key_setting = "openalex_api_key"
     cost_tier = COST_MEDIUM
 
     def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
@@ -45,6 +50,8 @@ class OpenAlexBackend(Backend):
         }
         if settings.openalex_email:
             params["mailto"] = settings.openalex_email
+        if settings.openalex_api_key:
+            params["api_key"] = settings.openalex_api_key
         try:
             resp = self._get(settings, _OPENALEX_WORKS, params=params)
             return self._parse(resp.json())

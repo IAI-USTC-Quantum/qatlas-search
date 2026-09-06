@@ -31,6 +31,7 @@ from qatlas_search.models import Paper, SearchQuery
 
 class RagBackend(Backend):
     name = "rag"
+    label = "RAG (qatlas-rag)"
     requires_key = False  # degrades gracefully; usefulness depends on config
     cost_tier = COST_MEDIUM  # GPU-side hybrid retrieval round-trip
 

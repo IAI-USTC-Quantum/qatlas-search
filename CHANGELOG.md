@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) during pre-1.0 development.
 
-## Unreleased
+## v0.3.0 (2026-09-06)
 
 ### Refactor
 
@@ -21,6 +21,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### 注意
 
 - qatlasd 侧 `RemoteHit`/`RemoteResponse`（Go）尚未声明 `score_detail`/`ranking` 字段：加法式新增键会被 Go 静默丢弃，**不破坏**现有链路，但端到端不可见，需主仓补字段后生效。
+
+### Feat
+
+- **multi 模式与逐平台结果**：`/v1/search` 新增 `"mode": "multi"` —— 不做跨源合并与融合排序，每个被选中的 backend 返回自己的原始命中列表（保持该源自身排序），响应为 `{"results": {backend: [hit, ...]}, "errors": {...}}`。fused 模式（默认）行为不变。hit 对象新增 `raw_rank` / `raw_score`（可空，additive）。
+- **per-request API keys**：`/v1/search` 请求新增 `"api_keys": {backend: key}`，qatlasd 把当前用户在网页端配置的第三方 key 解密后注入；请求级 key 只覆盖对应 backend（engine 为每个 backend 生成 Settings 副本），服务端 YAML 里的同名 key 作为兜底。请求了但无 key/配置不可用的 backend 会记入 `errors`（不再静默丢弃）。
+- **新增 backend（17 个）**：学术免 key —— PubMed（esearch+efetch 两步，可选 key 提速）、Europe PMC、DBLP、DOAJ、OpenAIRE；学术需 key（用户 key 或服务端兜底）—— CORE、NASA ADS、Springer Nature、IEEE Xplore、Scopus；网页引擎 —— Wikipedia（免 key）、SearXNG（自托管 `searxng_url`）、Tavily、Exa、Serper（Google SERP）、Brave、Kagi。OpenAlex 新增可选 `openalex_api_key`（免费账号 key，2025 年起匿名额度收紧）。`label` / `category`（academic|web）/ `key_setting` 成为 Backend 类属性。
+- **`GET /v1/backends`**：backend 目录端点（bearer 鉴权），返回 `[{name, label, category, requires_key, user_key, available}]`，供 qatlasd 的 `/api/search/backends` 与前端复选框使用。
+- admin manifest 补齐全部新 key 字段的分组与说明（`*_api_key` 自动打码）。
+
+### Fix
+
+- 修正 `__version__` 长期停留在 0.1.0 的漂移（此前 VERSION 已是 0.2.1）。
 
 ## v0.2.1 (2026-08-30)
 

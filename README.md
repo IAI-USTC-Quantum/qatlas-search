@@ -19,11 +19,13 @@
    qatlasd ── 用户 auth、计量、身份锚定都在这里完成
         │  Authorization: Bearer <search.remote.token>
         ▼
- qatlas-search (本服务) ── fan-out 到各学术数据源，可选 LLM 总结
+ qatlas-search (本服务) ── fan-out 到各数据源，可选 LLM 总结
         │
         ▼
- arXiv / OpenAlex / Semantic Scholar / Crossref / qatlasd 论文目录 (catalog)
-   / qatlas-rag 语义检索 (rag)
+ 学术源: arXiv / OpenAlex / Semantic Scholar / Crossref / PubMed /
+   Europe PMC / DBLP / DOAJ / OpenAIRE / CORE / NASA ADS / Springer /
+   IEEE Xplore / Scopus / qatlasd 论文目录 (catalog) / qatlas-rag (rag)
+ 网页源: Wikipedia / SearXNG(自托管) / Tavily / Exa / Serper / Brave / Kagi
 ```
 
 本服务**只接受内部网络请求**（compose 示例不做任何 ports 映射），用共享的
@@ -35,14 +37,27 @@
 POST /v1/search
   请求:  {"query": str, "max_results": int = 10,
           "sources": [str] | null, "agent": bool = false,
-          "ranking": "auto" | null}
-  响应:  {"hits": [{title, authors, year, doi, arxiv_id, url,
-                    venue, citations, source, score, score_detail}],
+          "ranking": "auto" | null,
+          "mode": "fused" | "multi" = "fused",
+          "api_keys": {backend: key} | null}
+  响应(fused): {"hits": [{title, authors, year, doi, arxiv_id, url,
+                    venue, citations, source, score, score_detail,
+                    raw_rank, raw_score}],
           "conclusion": str | null,
           "ranking": {"source": "llm"|"default",
                       "weights": {...} | null},
           "usage": {"llm_tokens": int},
           "errors": {backend|intent|agent: msg}}
+  响应(multi):  {"results": {backend: [hit, ...]},   # 每个平台一份原始
+                                          # 命中列表，不做跨源合并/排序
+          "conclusion": null,
+          "usage": {"llm_tokens": 0},
+          "errors": {backend: msg}}
+
+GET /v1/backends → {"backends": [{name, label, category,
+                    requires_key, user_key, available}]}
+                  # backend 目录：qatlasd 据此渲染前端复选框；
+                  # available 只反映服务端 key/配置，不含请求级 key
 
 GET /healthz → {"status": "ok", "agent_configured": bool,
                 "backends": {name: ready bool}}
@@ -57,15 +72,21 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
 - `score_detail` 是 `score` 的"账单"：五个加权分量（lexical / phrase /
   citation / recency / agreement），之和恒等于 `score`。打分为**绝对分**——
   同一篇论文在任何查询里分数恒定；引用分量按**年均引用率**（log 饱和）计，
-  时效分量为 5 年半衰期衰减。
-- `ranking: "auto"`（可选）开启逐请求排序意图：服务端用一次 LLM 调用
-  （复用下文 `agent:` 端点配置）从查询里抽取权重 θ，与 fan-out 并行、
-  夹紧后供本次打分；失败静默回退代码默认权重并记 `errors["intent"]`，
+  时效分量为 5 年半衰期衰减。multi 模式的原始命中不打分（score 恒 0）。
+- `ranking: "auto"`（可选，仅 fused 模式）开启逐请求排序意图：服务端用一次
+  LLM 调用（复用下文 `agent:` 端点配置）从查询里抽取权重 θ，与 fan-out
+  并行、夹紧后供本次打分；失败静默回退代码默认权重并记 `errors["intent"]`，
   响应 `ranking` 块标明实际生效的权重来源。
-- `sources` 为 `null` 时用配置里的 `default_tools`；只会选择当前可用的 backend。
-- `max_results` 夹取到 1..100。
-- 配置了 `search.service_token` 时，`/v1/search` 与 `/v1/admin/*` 校验
-  `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
+- `sources` 为 `null` 时用配置里的 `default_tools`；只会选择当前可用的 backend
+  （服务端有 key/配置，或请求 `api_keys` 里带了对应 key）。
+- 请求了但不可用（缺 key / 缺服务端配置）的 backend 记入 `errors`，不再静默丢弃。
+- `max_results` 夹取到 1..100；multi 模式下每个 backend 的预算为
+  `min(max_results, max_results_per_tool)`。
+- `api_keys` 由 qatlasd 注入（当前用户在网页端配置的第三方 key），只覆盖对应
+  backend，服务端 YAML 里的同名 key 是兜底；本服务不持久化任何请求级 key。
+- `mode: "multi"` 时忽略 `agent` 与 `ranking`（没有融合后的 top 集合）。
+- 配置了 `search.service_token` 时，`/v1/search`、`/v1/backends` 与 `/v1/admin/*`
+  校验 `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
   不符返回 401；`/healthz` 始终开放，供探针使用。
 - `/v1/admin/*` 供 qatlasd 管理页代理调用：manifest 中 secret 字段永远打码，
   更新里填打码串 / null / 空串表示"不修改"；配置文件缺失或只读挂载时 PUT
@@ -90,9 +111,24 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
 ```yaml
 search:
   # --- 第三方数据源（均可选）---
-  semantic_scholar_api_key:        # 提高 S2 速率上限
+  semantic_scholar_api_key:        # 提高 S2 速率上限（也可由用户 key 注入）
+  openalex_api_key:                # OpenAlex 免费账号 key（匿名额度已收紧）
   openalex_email: you@example.com  # 进 OpenAlex polite pool
   crossref_email: you@example.com  # 进 Crossref polite pool
+  pubmed_api_key:                  # 可选；NCBI 限速 3→10 req/s
+
+  # --- 需 key 的 backend（服务端兜底 key；qatlasd 正常会注入用户自己的 key）---
+  core_api_key:
+  ads_api_key:                     # NASA ADS
+  springer_api_key:
+  ieee_api_key:
+  scopus_api_key:
+  tavily_api_key:                  # 以下为网页引擎
+  exa_api_key:
+  serper_api_key:
+  brave_api_key:
+  kagi_api_key:
+  searxng_url: http://searxng:8080 # 自托管 SearXNG（需在实例上开启 json 输出）
 
   # --- catalog backend（qatlasd 论文目录）---
   server_url: http://qatlasd:8090

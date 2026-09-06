@@ -38,8 +38,35 @@ from pydantic import BaseModel
 
 
 class Settings(BaseModel):
-    # --- third-party API keys (all optional; arXiv/OpenAlex/Crossref need none) ---
+    # --- third-party API keys (all optional; arXiv/Crossref need none) ---
     semantic_scholar_api_key: Optional[str] = None
+
+    # Optional accelerators — these do NOT gate availability: OpenAlex now
+    # meters anonymous use to a tiny daily budget (a free account key raises
+    # it to $1/day) and a PubMed key raises NCBI's per-IP rate limit. Both
+    # are prime candidates for per-user keys injected by qatlasd.
+    openalex_api_key: Optional[str] = None
+    pubmed_api_key: Optional[str] = None
+
+    # --- key-requiring backends ---
+    # Server-level fallback keys. qatlasd normally injects per-user keys at
+    # request time (``api_keys`` on /v1/search); these YAML values serve
+    # CLI --direct runs and as the server-wide fallback.
+    core_api_key: Optional[str] = None
+    ads_api_key: Optional[str] = None
+    springer_api_key: Optional[str] = None
+    ieee_api_key: Optional[str] = None
+    scopus_api_key: Optional[str] = None
+    tavily_api_key: Optional[str] = None
+    exa_api_key: Optional[str] = None
+    serper_api_key: Optional[str] = None
+    brave_api_key: Optional[str] = None
+    kagi_api_key: Optional[str] = None
+
+    # --- self-hosted SearXNG metasearch (optional web backend) ---
+    # Instance base URL; JSON output must be enabled on the instance
+    # (``search.formats`` in its settings.yml).
+    searxng_url: Optional[str] = None
 
     # Contact emails opt into the OpenAlex / Crossref "polite pool" (faster,
     # more reliable). Strongly recommended but not required.

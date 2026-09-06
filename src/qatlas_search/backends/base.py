@@ -23,6 +23,11 @@ COST_FAST = "fast"  # single cheap HTTP call, no key
 COST_MEDIUM = "medium"  # heavier API or reconstruction work
 COST_SLOW = "slow"  # multiple round-trips / local scan
 
+# Result categories surfaced by /v1/backends so the SPA can group the
+# backend picker (scholarly sources vs plain web engines).
+CATEGORY_ACADEMIC = "academic"
+CATEGORY_WEB = "web"
+
 # Transient-failure retry policy shared by every backend's HTTP call.
 _RETRY_STATUS = {429, 500, 502, 503, 504}
 _MAX_ATTEMPTS = 3
@@ -72,7 +77,16 @@ def _user_agent(settings: Settings) -> str:
 
 class Backend(ABC):
     name: str = ""
+    #: Display label for UIs (brand name, deliberately not translated).
+    label: str = ""
+    #: CATEGORY_ACADEMIC or CATEGORY_WEB — drives picker grouping.
+    category: str = CATEGORY_ACADEMIC
     requires_key: bool = False
+    #: Settings field holding this backend's API key. A per-request key
+    #: (``api_keys[name]`` on /v1/search) is injected by copying Settings
+    #: with exactly this field overridden (see engine._settings_for), so a
+    #: user-supplied key beats the server-level fallback. None = no key slot.
+    key_setting: str | None = None
     cost_tier: str = COST_FAST
 
     #: populated by search() when a call fails, surfaced by the CLI in -v mode.
@@ -80,13 +94,20 @@ class Backend(ABC):
 
     def available(self, settings: Settings) -> bool:
         """True when this backend can run with the current config."""
-        return not self.requires_key
+        if not self.requires_key:
+            return True
+        return bool(self.key_setting and getattr(settings, self.key_setting, None))
 
     @abstractmethod
     def search(self, query: SearchQuery, settings: Settings) -> list[Paper]: ...
 
-    # -- shared HTTP helper ------------------------------------------------
+    # -- shared HTTP helpers -------------------------------------------------
     def _get(self, settings: Settings, url: str, **kwargs) -> requests.Response:
         headers = kwargs.pop("headers", {})
         headers.setdefault("User-Agent", _user_agent(settings))
         return request_with_retry("GET", url, settings=settings, headers=headers, **kwargs)
+
+    def _post(self, settings: Settings, url: str, **kwargs) -> requests.Response:
+        headers = kwargs.pop("headers", {})
+        headers.setdefault("User-Agent", _user_agent(settings))
+        return request_with_retry("POST", url, settings=settings, headers=headers, **kwargs)

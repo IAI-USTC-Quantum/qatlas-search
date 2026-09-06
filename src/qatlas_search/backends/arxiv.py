@@ -23,6 +23,7 @@ _ARXIV_ID_RE = re.compile(r"arxiv\.org/abs/([^v]+)(v\d+)?", re.IGNORECASE)
 
 class ArxivBackend(Backend):
     name = "arxiv"
+    label = "arXiv"
     requires_key = False
     cost_tier = COST_FAST
 

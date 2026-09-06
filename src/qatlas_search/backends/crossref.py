@@ -19,6 +19,7 @@ _TAG_RE = re.compile(r"<[^>]+>")
 
 class CrossrefBackend(Backend):
     name = "crossref"
+    label = "Crossref"
     requires_key = False
     cost_tier = COST_MEDIUM
 

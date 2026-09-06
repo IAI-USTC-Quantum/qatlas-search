@@ -107,6 +107,8 @@ def test_search_hit_shape_and_defaults(client) -> None:
         "source",
         "score",
         "score_detail",
+        "raw_rank",
+        "raw_score",
     }
     assert hit["title"] == "Surface code thresholds"
     assert hit["source"] == "fake"
@@ -188,3 +190,67 @@ def test_agent_failure_is_recorded_in_errors(client, monkeypatch, settings) -> N
     body = resp.json()
     assert body["conclusion"] is None
     assert "agent" in body["errors"]
+
+
+# --- multi mode + backend catalog -------------------------------------------
+
+
+def test_multi_mode_returns_per_backend_results(client) -> None:
+    resp = client.post(
+        "/v1/search",
+        json={"query": "surface code", "mode": "multi"},
+        headers=_AUTH,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert set(body) == {"results", "conclusion", "usage", "errors"}
+    assert body["conclusion"] is None
+    assert body["usage"] == {"llm_tokens": 0}
+    # Every selected backend gets its own raw list, in its own order.
+    assert [h["title"] for h in body["results"]["fake"]] == [
+        "Surface code thresholds",
+        "Lattice surgery primer",
+    ]
+
+
+def test_multi_mode_rejects_bogus_mode(client) -> None:
+    resp = client.post(
+        "/v1/search", json={"query": "q", "mode": "turbo"}, headers=_AUTH
+    )
+    assert resp.status_code == 400
+
+
+def test_requested_but_unavailable_backend_surfaces_in_errors(
+    client, monkeypatch
+) -> None:
+    monkeypatch.setattr(service_app, "select_backends", lambda names, s, **kw: [])
+    resp = client.post(
+        "/v1/search",
+        json={"query": "q", "mode": "multi", "sources": ["ieee"]},
+        headers=_AUTH,
+    )
+    body = resp.json()
+    assert body["results"] == {}
+    assert "ieee" in body["errors"]
+    assert "unavailable" in body["errors"]["ieee"]
+
+
+def test_backends_endpoint_lists_catalog(client) -> None:
+    assert client.get("/v1/backends").status_code == 401
+    resp = client.get("/v1/backends", headers=_AUTH)
+    assert resp.status_code == 200
+    backends = resp.json()["backends"]
+    names = [b["name"] for b in backends]
+    assert "fake" in names
+    fake = next(b for b in backends if b["name"] == "fake")
+    assert set(fake) == {
+        "name",
+        "label",
+        "category",
+        "requires_key",
+        "user_key",
+        "available",
+    }
+    assert fake["category"] == "academic"
+    assert fake["user_key"] is False
+    assert fake["available"] is True

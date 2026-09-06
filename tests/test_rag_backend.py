@@ -210,7 +210,8 @@ def test_healthz_reports_rag_readiness() -> None:
 
 
 def test_search_endpoint_skips_rag_when_disabled(monkeypatch) -> None:
-    """sources=['rag'] with rag unconfigured selects nothing and calls nothing."""
+    """sources=['rag'] with rag unconfigured selects nothing and calls
+    nothing; the dropped backend is surfaced in errors (not silently)."""
     from qatlas_search.backends import base
 
     def fail(method, url, **kwargs):
@@ -222,4 +223,4 @@ def test_search_endpoint_skips_rag_when_disabled(monkeypatch) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["hits"] == []
-    assert body["errors"] == {}
+    assert "unavailable" in body["errors"]["rag"]

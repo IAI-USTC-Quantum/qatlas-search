@@ -8,7 +8,7 @@ import importlib
 def test_version_exposed() -> None:
     import qatlas_search
 
-    assert qatlas_search.__version__ == "0.1.0"
+    assert qatlas_search.__version__ == "0.3.0"
 
 
 def test_cli_module_imports() -> None:

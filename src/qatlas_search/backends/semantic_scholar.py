@@ -19,8 +19,11 @@ _FIELDS = "title,abstract,year,citationCount,externalIds,authors,venue,url"
 
 class SemanticScholarBackend(Backend):
     name = "semantic_scholar"
-    # Usable without a key, but rate-limited; not a hard requirement.
+    label = "Semantic Scholar"
+    # Usable without a key, but the unauthenticated pool is shared globally
+    # and de facto always saturated (429); not a hard requirement.
     requires_key = False
+    key_setting = "semantic_scholar_api_key"
     cost_tier = COST_MEDIUM
 
     def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:

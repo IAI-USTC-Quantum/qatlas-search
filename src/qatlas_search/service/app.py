@@ -5,15 +5,29 @@ Wire contract::
     POST /v1/search
       request:  {"query": str, "max_results": int = 10,
                  "sources": [str] | null, "agent": bool = false,
-                 "ranking": "auto" | null}
-      response: {"hits": [{title, authors, year, doi, arxiv_id, url,
-                           venue, citations, source, score, score_detail}],
-                 "conclusion": str | null,
-                 "ranking": {"source": "llm"|"default",
-                             "weights": {weight_lexical, weight_citation,
-                                         weight_recency} | null},
-                 "usage": {"llm_tokens": int},
-                 "errors": {backend|intent|agent: msg}}
+                 "ranking": "auto" | null,
+                 "mode": "fused" | "multi" = "fused",
+                 "api_keys": {backend: key} | null}
+      response (mode=fused):
+                 {"hits": [{title, abstract, authors, year, doi, arxiv_id,
+                            url, venue, citations, source, score,
+                            score_detail, raw_rank, raw_score}],
+                  "conclusion": str | null,
+                  "ranking": {"source": "llm"|"default",
+                              "weights": {weight_lexical, weight_citation,
+                                          weight_recency} | null},
+                  "usage": {"llm_tokens": int},
+                  "errors": {backend|intent|agent: msg}}
+      response (mode=multi):
+                 {"results": {backend: [hit, ...]},   # per-backend raw
+                              # lists in the source's own order, NO
+                              # cross-backend merge or ranking
+                  "conclusion": null,
+                  "usage": {"llm_tokens": 0},
+                  "errors": {backend: msg}}
+
+    GET /v1/backends -> {"backends": [{name, label, category,
+                                       requires_key, user_key, available}]}
 
     GET /healthz -> {"status": "ok", "agent_configured": bool,
                      "backends": {name: ready bool}}
@@ -21,15 +35,24 @@ Wire contract::
     GET /v1/admin/manifest -> config sections + current values (secrets masked)
     PUT /v1/admin/config   -> persist updates into the loaded YAML config
 
-Auth: when ``settings.service_token`` is set, ``/v1/search`` and
-``/v1/admin/*`` require a matching ``Authorization: Bearer <token>`` header
-(the value matches qatlasd's ``search.remote.token`` — qatlasd terminates
-user auth / metering and presents this shared token). ``/healthz`` stays
-open for load-balancer probes.
+Auth: when ``settings.service_token`` is set, ``/v1/search``,
+``/v1/backends`` and ``/v1/admin/*`` require a matching
+``Authorization: Bearer <token>`` header (the value matches qatlasd's
+``search.remote.token`` — qatlasd terminates user auth / metering and
+presents this shared token). ``/healthz`` stays open for load-balancer
+probes.
 
-The pipeline is deliberately thin: fan out to the selected available backends
-(``engine.run_direct``), cap the merged hits at ``max_results``, and — only
-when ``agent`` is true — ask ``agent.conclude`` for a one-paragraph conclusion.
+``api_keys`` carries per-user third-party keys that qatlasd decrypts and
+injects on behalf of the signed-in browser user; they override the
+server-level fallback for exactly the named backend. The service trusts
+its caller (network-internal, shared token) and never persists them.
+
+The pipeline is deliberately thin: fan out to the selected available
+backends (``engine.run_direct`` / ``engine.run_multi``), cap the merged
+hits at ``max_results`` (fused) or per-backend ``max_results`` (multi),
+and — only when ``agent`` is true — ask ``agent.conclude`` for a
+one-paragraph conclusion (fused mode only; multi mode has no merged top
+set to conclude over).
 """
 
 from __future__ import annotations
@@ -42,14 +65,16 @@ from pydantic import BaseModel
 
 from qatlas_search import __version__
 from qatlas_search.agent import conclude
-from qatlas_search.backends import all_backends, select_backends
+from qatlas_search.backends import all_backends, backend_meta, select_backends
 from qatlas_search.config import Settings, get_settings
-from qatlas_search.engine import run_direct
+from qatlas_search.engine import run_direct, run_multi
 from qatlas_search.intent import extract_weights
 from qatlas_search.models import Paper, SearchQuery
 from qatlas_search.service.admin import register_admin_routes
 
 _MAX_RESULTS_CAP = 100
+_MAX_API_KEYS = 32
+_MAX_KEY_LEN = 512
 
 
 class SearchRequest(BaseModel):
@@ -59,7 +84,25 @@ class SearchRequest(BaseModel):
     agent: bool = False
     # "auto" = extract ranking weights (θ) from the query with one LLM call,
     # run concurrently with the backend fan-out; absent = code defaults.
+    # (fused mode only — multi never ranks.)
     ranking: Optional[str] = None
+    # "fused" (default): merge + rank across backends, one hit list.
+    # "multi": one raw hit list per backend, in the source's own order.
+    mode: str = "fused"
+    # Per-user third-party keys injected by qatlasd (backend name -> key).
+    api_keys: Optional[dict[str, str]] = None
+
+
+def _sanitize_keys(raw: Optional[dict[str, str]]) -> dict[str, str]:
+    """Trim, drop empties, bound the payload; at most _MAX_API_KEYS keys."""
+    if not raw:
+        return {}
+    out: dict[str, str] = {}
+    for name, key in list(raw.items())[:_MAX_API_KEYS]:
+        key = (key or "").strip()
+        if key:
+            out[name] = key[:_MAX_KEY_LEN]
+    return out
 
 
 def _hit_dict(p: Paper) -> dict:
@@ -81,6 +124,8 @@ def _hit_dict(p: Paper) -> dict:
         "source": p.source,
         "score": round(sum(detail.values()), 4) if detail else round(p.score, 4),
         "score_detail": detail or None,
+        "raw_rank": p.raw_rank,
+        "raw_score": p.raw_score,
     }
 
 
@@ -106,9 +151,40 @@ def create_app(
         _check_token(authorization)
         if req.ranking not in (None, "auto"):
             raise HTTPException(status_code=400, detail="ranking must be 'auto'")
+        if req.mode not in ("fused", "multi"):
+            raise HTTPException(status_code=400, detail="mode must be 'fused' or 'multi'")
+        api_keys = _sanitize_keys(req.api_keys)
         max_results = min(max(req.max_results, 1), _MAX_RESULTS_CAP)
         names = req.sources if req.sources is not None else settings.default_tool_list()
-        backends = select_backends(names, settings, only_available=True)
+        backends = select_backends(names, settings, only_available=True, api_keys=api_keys)
+
+        # A requested-but-dropped backend is surfaced in errors (missing key
+        # or server credentials) instead of vanishing silently.
+        errors: dict[str, str] = {}
+        selected = {b.name for b in backends}
+        for name in names:
+            if name not in selected and name not in errors:
+                errors[name] = "backend unavailable (missing API key or server credentials)"
+
+        per_backend_budget = (
+            min(max_results, settings.max_results_per_tool)
+            if req.mode == "multi"
+            else settings.max_results_per_tool
+        )
+        query = SearchQuery.parse(req.query, max_results=per_backend_budget)
+
+        if req.mode == "multi":
+            outcome = run_multi(query, backends, settings, api_keys)
+            errors.update(outcome.errors)
+            return {
+                "results": {
+                    name: [_hit_dict(p) for p in papers]
+                    for name, papers in outcome.results.items()
+                },
+                "conclusion": None,
+                "usage": {"llm_tokens": 0},
+                "errors": errors,
+            }
 
         weights_provider = None
         if req.ranking == "auto":
@@ -116,8 +192,7 @@ def create_app(
             # the backend fan-out (engine.py), so it adds no serial latency.
             weights_provider = lambda: extract_weights(req.query, settings)  # noqa: E731
 
-        query = SearchQuery.parse(req.query, max_results=settings.max_results_per_tool)
-        outcome = run_direct(query, backends, settings, weights_provider)
+        outcome = run_direct(query, backends, settings, api_keys, weights_provider)
         hits = outcome.papers[:max_results]
 
         if req.ranking == "auto" and outcome.weights is not None:
@@ -128,7 +203,7 @@ def create_app(
             # errors["intent"]).
             ranking = {"source": "default", "weights": None}
 
-        errors = dict(outcome.errors)
+        errors.update(outcome.errors)
         conclusion: Optional[str] = None
         llm_tokens = 0
         if req.agent:
@@ -147,6 +222,14 @@ def create_app(
             "usage": {"llm_tokens": llm_tokens},
             "errors": errors,
         }
+
+    @app.get("/v1/backends")
+    def list_backends(authorization: Optional[str] = Header(default=None)):
+        """Backend catalog for qatlasd's /api/search/backends merge: identity,
+        key semantics and server-level availability. Availability here does
+        NOT include per-request keys — the caller combines it with those."""
+        _check_token(authorization)
+        return {"backends": [backend_meta(b, settings) for b in all_backends()]}
 
     @app.get("/healthz")
     def healthz():

@@ -30,6 +30,7 @@ from qatlas_search.models import Paper, SearchQuery
 
 class CatalogBackend(Backend):
     name = "catalog"
+    label = "Catalog (QuantumAtlas)"
     requires_key = False  # degrades gracefully; usefulness depends on config
     cost_tier = COST_FAST  # single HTTP call to qatlasd
 
