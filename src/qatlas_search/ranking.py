@@ -1,113 +1,19 @@
-"""Lexical + citation ranking — the academic prior.
+"""Duplicate merging + the merge → score → sort ranking pipeline.
 
 The complaint that motivated this package: vector similarity matches concepts
-badly for literature lookup. So the composite score here is deliberately
-*lexical-first*:
-
-    score = w_lex * lexical(query, title+abstract)
-          + w_cite * citation(normalized log citations)
-          + w_recency * recency
-
-with defaults that weight exact term/phrase overlap above citations above
-recency. Each component is normalized to roughly [0, 1] so the weights are
-interpretable.
-
-Citation normalization is done *within the merged result set* (min-max over
-log1p(citations)) rather than against some global constant, because absolute
-citation counts vary by sub-field and age; ranking only needs relative order.
+badly for literature lookup. This module collapses the multi-backend fan-out
+into one record per paper (``merge``), applies the lexical-first composite
+score — whose components and weights live in ``qatlas_search.scoring`` — and
+returns the list sorted by that score.
 """
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
+from typing import Optional
 
-from qatlas_search.config import Settings
-from qatlas_search.models import Paper, SearchQuery, _WORD_RE, normalize_title
-
-
-def _tokens(text: str) -> list[str]:
-    return _WORD_RE.findall(text.lower())
-
-
-def lexical_score(query: SearchQuery, paper: Paper) -> float:
-    """Fraction of query tokens present, with exact-title and phrase boosts.
-
-    Returns a value in [0, ~1.5]. Title hits count double (a term in the title
-    is a far stronger relevance signal than one buried in the abstract), and
-    each verbatim required-phrase match adds a flat boost.
-    """
-    q_tokens = query.tokens()
-    if not q_tokens:
-        return 0.0
-
-    title = paper.title.lower()
-    abstract = (paper.abstract or "").lower()
-    title_tokens = set(_tokens(title))
-    abstract_tokens = set(_tokens(abstract))
-
-    hits = 0.0
-    for tok in q_tokens:
-        if tok in title_tokens:
-            hits += 1.0  # title match: full weight
-        elif tok in abstract_tokens:
-            hits += 0.5  # abstract-only match: half weight
-    base = hits / len(q_tokens)
-
-    # Verbatim phrase boosts (the reason quoted queries exist).
-    phrase_boost = 0.0
-    for phrase in query.required_phrases:
-        p = phrase.lower().strip()
-        if not p:
-            continue
-        if p in title:
-            phrase_boost += 0.5
-        elif p in abstract:
-            phrase_boost += 0.25
-
-    return base + phrase_boost
-
-
-def _citation_scores(papers: list[Paper]) -> dict[int, float]:
-    """Min-max normalized log1p(citations) keyed by id(paper).
-
-    Papers whose source does not report citations (``citations is None``, e.g.
-    arXiv) get a neutral 0.5 so they are neither rewarded nor punished for the
-    missing signal.
-    """
-    logs = {id(p): math.log1p(p.citations) for p in papers if p.citations is not None}
-    if not logs:
-        return {id(p): 0.0 for p in papers}
-    lo, hi = min(logs.values()), max(logs.values())
-    span = hi - lo
-    out: dict[int, float] = {}
-    for p in papers:
-        if p.citations is None:
-            out[id(p)] = 0.5
-        elif span == 0:
-            # Every reported count is identical -> citations carry no
-            # discriminating signal; stay neutral instead of saturating to 1.0.
-            out[id(p)] = 0.5
-        else:
-            out[id(p)] = (logs[id(p)] - lo) / span
-    return out
-
-
-def _recency_scores(papers: list[Paper]) -> dict[int, float]:
-    years = {id(p): p.year for p in papers if p.year}
-    if not years:
-        return {id(p): 0.0 for p in papers}
-    lo, hi = min(years.values()), max(years.values())
-    span = hi - lo
-    out: dict[int, float] = {}
-    for p in papers:
-        if not p.year:
-            out[id(p)] = 0.0
-        elif span == 0:
-            out[id(p)] = 1.0
-        else:
-            out[id(p)] = (p.year - lo) / span
-    return out
+from qatlas_search.models import Paper, SearchQuery, normalize_title
+from qatlas_search.scoring import ScoringWeights, score_papers
 
 
 def _paper_keys(p: Paper) -> list[str]:
@@ -201,24 +107,18 @@ def merge(papers: list[Paper]) -> list[Paper]:
     return merged
 
 
-def rank(query: SearchQuery, papers: list[Paper], settings: Settings) -> list[Paper]:
-    """Merge duplicates, compute the composite score, return sorted desc.
+def rank(
+    query: SearchQuery, papers: list[Paper], weights: Optional[ScoringWeights] = None
+) -> list[Paper]:
+    """Merge duplicates, apply the composite score, return sorted desc.
 
-    Cross-source agreement (a paper found by N>1 backends) gets a small log
-    bonus — independent corroboration is itself a relevance signal.
+    Scoring itself (lexical/citation/recency components, the weights, and the
+    cross-source agreement bonus) lives in ``qatlas_search.scoring``; this
+    function just wires the merged set through it and sorts. ``weights``
+    defaults to :class:`ScoringWeights` — scoring is configured only in code
+    (``qatlas_search.scoring``), never via the YAML config or the admin API.
     """
     merged = merge(papers)
-    cite = _citation_scores(merged)
-    rec = _recency_scores(merged)
-    for p in merged:
-        lex = lexical_score(query, p)
-        n_sources = len([s for s in p.source.split(",") if s.strip()])
-        agreement = math.log1p(max(n_sources - 1, 0)) * 0.15
-        p.score = (
-            settings.weight_lexical * lex
-            + settings.weight_citation * cite[id(p)]
-            + settings.weight_recency * rec[id(p)]
-            + agreement
-        )
+    score_papers(query, merged, weights or ScoringWeights())
     merged.sort(key=lambda p: p.score, reverse=True)
     return merged

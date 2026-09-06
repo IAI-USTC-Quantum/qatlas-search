@@ -34,6 +34,7 @@ from qatlas_search import __version__
 from qatlas_search.backends import all_backends, select_backends
 from qatlas_search.config import Settings, get_settings
 from qatlas_search.engine import run_direct
+from qatlas_search.intent import extract_weights
 from qatlas_search.models import Paper, SearchQuery
 
 # Generous: server mode may include an LLM conclusion round-trip.
@@ -56,6 +57,10 @@ def _list_tools(settings: Settings) -> int:
 
 
 def _paper_dict(p: Paper) -> dict:
+    # Emit the score AS the sum of its (rounded) components so the JSON
+    # invariant sum(score_detail.values()) == score holds to the last
+    # displayed digit (raw-float sums may differ by <=1 ulp of noise).
+    detail = {k: round(v, 4) for k, v in (p.score_detail or {}).items()}
     return {
         "title": p.title,
         "authors": p.authors,
@@ -66,7 +71,8 @@ def _paper_dict(p: Paper) -> dict:
         "url": p.url,
         "venue": p.venue,
         "source": p.source,
-        "score": round(p.score, 4),
+        "score": round(sum(detail.values()), 4) if detail else round(p.score, 4),
+        "score_detail": detail or None,
     }
 
 
@@ -143,6 +149,13 @@ def _run_server(args: argparse.Namespace) -> int:
         print(
             "# note: --tools is ignored in server mode (backend selection is "
             "the microservice's config); use --direct to pick backends",
+            file=sys.stderr,
+        )
+    if args.ranking:
+        # The qatlasd /api/search/agentic protocol has no ranking field yet.
+        print(
+            "# note: --ranking is ignored in server mode (the server protocol "
+            "does not forward it); use --direct to extract ranking intent locally",
             file=sys.stderr,
         )
 
@@ -230,7 +243,23 @@ def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
     if args.verbose:
         print(f"# tools: {', '.join(b.name for b in backends)}", file=sys.stderr)
 
-    outcome = run_direct(query, backends, settings)
+    outcome = run_direct(
+        query,
+        backends,
+        settings,
+        (lambda: extract_weights(args.query, settings)) if args.ranking == "auto" else None,
+    )
+    if args.ranking == "auto":
+        src = "llm" if outcome.weights is not None else "default"
+        print(
+            f"# ranking: {src} "
+            + (
+                " ".join(f"{k}={v}" for k, v in outcome.weights.model_dump().items())
+                if outcome.weights
+                else "(see intent error above)"
+            ),
+            file=sys.stderr,
+        )
     if args.verbose:
         for name, count in outcome.per_backend_counts.items():
             print(f"#   {name}: {count} hits", file=sys.stderr)
@@ -247,16 +276,16 @@ def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
         )
 
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "query": query.text,
-                    "results": [_paper_dict(p) for p in outcome.papers[: args.top]],
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        payload: dict = {
+            "query": query.text,
+            "results": [_paper_dict(p) for p in outcome.papers[: args.top]],
+        }
+        if args.ranking == "auto":
+            payload["ranking"] = {
+                "source": "llm" if outcome.weights is not None else "default",
+                "weights": outcome.weights.model_dump() if outcome.weights else None,
+            }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         _print_human(outcome.papers, args.top)
     return 0
@@ -289,6 +318,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--tools",
         help="Comma-separated backend allow-list (default: from config). "
         "e.g. arxiv,openalex,semantic_scholar,crossref,catalog",
+    )
+    p.add_argument(
+        "--ranking",
+        choices=("auto",),
+        default=None,
+        help="Extract ranking weights from the query with one LLM call "
+        "(direct mode; needs the agent LLM configured)",
     )
     p.add_argument("--max-results", type=int, default=None, help="Max hits to return")
     p.add_argument("--top", type=int, default=15, help="How many ranked results to show")

@@ -87,10 +87,12 @@ def test_search_hit_shape_and_defaults(client) -> None:
     resp = client.post("/v1/search", json={"query": "surface code"}, headers=_AUTH)
     assert resp.status_code == 200
     body = resp.json()
-    assert set(body) == {"hits", "conclusion", "usage", "errors"}
+    assert set(body) == {"hits", "conclusion", "ranking", "usage", "errors"}
     assert body["conclusion"] is None
     assert body["usage"] == {"llm_tokens": 0}
     assert body["errors"] == {}
+    # Without ranking:"auto" the code-default weights scored the hits.
+    assert body["ranking"] == {"source": "default", "weights": None}
     hit = body["hits"][0]
     assert set(hit) == {
         "title",
@@ -104,9 +106,39 @@ def test_search_hit_shape_and_defaults(client) -> None:
         "citations",
         "source",
         "score",
+        "score_detail",
     }
     assert hit["title"] == "Surface code thresholds"
     assert hit["source"] == "fake"
+    # The explainability bill sums back to the score at wire precision.
+    assert abs(sum(hit["score_detail"].values()) - hit["score"]) < 1e-9
+    assert set(hit["score_detail"]) == {
+        "lexical",
+        "phrase",
+        "citation",
+        "recency",
+        "agreement",
+    }
+
+
+def test_search_ranking_auto_falls_back_without_llm(client) -> None:
+    # ranking:"auto" with no LLM endpoint configured: the intent extraction
+    # reason lands in errors and the code-default weights scored the hits.
+    resp = client.post(
+        "/v1/search", json={"query": "q", "ranking": "auto"}, headers=_AUTH
+    )
+    body = resp.json()
+    assert resp.status_code == 200
+    assert body["ranking"] == {"source": "default", "weights": None}
+    assert "intent" in body["errors"]
+    assert body["hits"]  # the search itself is unaffected
+
+
+def test_search_ranking_rejects_unknown_value(client) -> None:
+    resp = client.post(
+        "/v1/search", json={"query": "q", "ranking": "fast"}, headers=_AUTH
+    )
+    assert resp.status_code == 400
 
 
 def test_max_results_is_clamped(client) -> None:

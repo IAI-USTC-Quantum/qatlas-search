@@ -77,9 +77,6 @@ _SECTIONS = [
         "agent_enabled", "agent_base_url", "agent_api_key", "agent_model",
         "agent_max_tokens",
     ]),
-    ("ranking", "Ranking", "Lexical-first ranking weights.", [
-        "weight_lexical", "weight_citation", "weight_recency",
-    ]),
 ]
 
 _FIELD_SECTION = {f: s for s, _, _, fields in _SECTIONS for f in fields}
@@ -105,9 +102,6 @@ _FIELD_META = {
     "default_tools": ("Default tools", "Comma-separated default backend allow-list."),
     "max_results_per_tool": ("Max results per tool", "Per-backend result budget."),
     "request_timeout": ("Request timeout", "Per-request timeout in seconds."),
-    "weight_lexical": ("Lexical weight", "Ranking weight for exact term matches."),
-    "weight_citation": ("Citation weight", "Ranking weight for log citation count."),
-    "weight_recency": ("Recency weight", "Ranking weight for recency."),
 }
 
 

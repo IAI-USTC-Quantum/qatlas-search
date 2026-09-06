@@ -74,6 +74,7 @@ def test_manifest_shape_status_and_secret_masking(client) -> None:
 
     fields = _all_fields(body)
     # Every Settings field shows up exactly once, with the full field shape.
+    # (Scoring weights are code-only: no weight_* fields, no ranking section.)
     assert set(fields) == set(Settings.model_fields)
     for f in fields.values():
         assert set(f) == {"key", "label", "type", "description", "value", "secret"}
@@ -99,7 +100,6 @@ def test_manifest_shape_status_and_secret_masking(client) -> None:
     assert fields["openalex_email"]["value"] is None
     assert fields["openalex_email"]["secret"] is False
     assert fields["agent_enabled"]["type"] == "bool"
-    assert fields["weight_lexical"]["type"] == "float"
 
 
 def test_put_requires_bearer_token(client) -> None:
@@ -115,7 +115,6 @@ def test_put_persists_into_search_section(client, config_file) -> None:
                 "openalex_email": "you@example.com",
                 "max_results_per_tool": 7,
                 "agent_model": "new-model",
-                "weight_citation": 0.9,
                 "service_token": "new-secret",
             }
         },
@@ -128,7 +127,6 @@ def test_put_persists_into_search_section(client, config_file) -> None:
         "openalex_email",
         "max_results_per_tool",
         "agent_model",
-        "weight_citation",
         "service_token",
     }
 
@@ -137,7 +135,6 @@ def test_put_persists_into_search_section(client, config_file) -> None:
     section = raw["search"]
     assert section["openalex_email"] == "you@example.com"
     assert section["max_results_per_tool"] == 7
-    assert section["weight_citation"] == 0.9
     assert section["service_token"] == "new-secret"
     # agent_* fields go back into the nested agent: subsection.
     assert section["agent"] == {"model": "new-model"}
@@ -172,7 +169,7 @@ def test_put_type_mismatch_is_400(client) -> None:
         {"max_results_per_tool": "seven"},
         {"max_results_per_tool": True},  # bool is not an int here
         {"agent_enabled": "yes"},
-        {"weight_lexical": "heavy"},
+        {"service_port": "eight"},
         {"openalex_email": 42},
         {"default_tools": None},  # required field cannot be cleared
     ):

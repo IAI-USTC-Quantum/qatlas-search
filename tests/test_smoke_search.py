@@ -20,7 +20,7 @@ def test_config_imports_with_defaults() -> None:
     from qatlas_search import config
 
     s = config.Settings()
-    assert s.weight_lexical == 1.0
+    assert s.max_results_per_tool == 10
     assert "arxiv" in s.default_tool_list()
     assert s.semantic_scholar_api_key is None
     assert s.service_port == 8600

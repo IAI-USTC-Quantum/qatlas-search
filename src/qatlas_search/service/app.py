@@ -4,12 +4,16 @@ Wire contract::
 
     POST /v1/search
       request:  {"query": str, "max_results": int = 10,
-                 "sources": [str] | null, "agent": bool = false}
+                 "sources": [str] | null, "agent": bool = false,
+                 "ranking": "auto" | null}
       response: {"hits": [{title, authors, year, doi, arxiv_id, url,
-                           venue, citations, source, score}],
+                           venue, citations, source, score, score_detail}],
                  "conclusion": str | null,
+                 "ranking": {"source": "llm"|"default",
+                             "weights": {weight_lexical, weight_citation,
+                                         weight_recency} | null},
                  "usage": {"llm_tokens": int},
-                 "errors": {backend: msg}}
+                 "errors": {backend|intent|agent: msg}}
 
     GET /healthz -> {"status": "ok", "agent_configured": bool,
                      "backends": {name: ready bool}}
@@ -41,6 +45,7 @@ from qatlas_search.agent import conclude
 from qatlas_search.backends import all_backends, select_backends
 from qatlas_search.config import Settings, get_settings
 from qatlas_search.engine import run_direct
+from qatlas_search.intent import extract_weights
 from qatlas_search.models import Paper, SearchQuery
 from qatlas_search.service.admin import register_admin_routes
 
@@ -52,9 +57,17 @@ class SearchRequest(BaseModel):
     max_results: int = 10
     sources: Optional[list[str]] = None
     agent: bool = False
+    # "auto" = extract ranking weights (θ) from the query with one LLM call,
+    # run concurrently with the backend fan-out; absent = code defaults.
+    ranking: Optional[str] = None
 
 
 def _hit_dict(p: Paper) -> dict:
+    # Emit the score AS the sum of its (rounded) components so the wire
+    # invariant sum(score_detail.values()) == score holds to the last
+    # displayed digit (a consumer summing the raw floats sees <=1 ulp of
+    # binary-rounding noise; rounding that sum to 4dp lands exactly on score).
+    detail = {k: round(v, 4) for k, v in (p.score_detail or {}).items()}
     return {
         "title": p.title,
         "abstract": p.abstract,
@@ -66,7 +79,8 @@ def _hit_dict(p: Paper) -> dict:
         "venue": p.venue,
         "citations": p.citations,
         "source": p.source,
-        "score": round(p.score, 4),
+        "score": round(sum(detail.values()), 4) if detail else round(p.score, 4),
+        "score_detail": detail or None,
     }
 
 
@@ -90,13 +104,29 @@ def create_app(
     @app.post("/v1/search")
     def search(req: SearchRequest, authorization: Optional[str] = Header(default=None)):
         _check_token(authorization)
+        if req.ranking not in (None, "auto"):
+            raise HTTPException(status_code=400, detail="ranking must be 'auto'")
         max_results = min(max(req.max_results, 1), _MAX_RESULTS_CAP)
         names = req.sources if req.sources is not None else settings.default_tool_list()
         backends = select_backends(names, settings, only_available=True)
 
+        weights_provider = None
+        if req.ranking == "auto":
+            # The provider runs inside run_direct's pool, concurrently with
+            # the backend fan-out (engine.py), so it adds no serial latency.
+            weights_provider = lambda: extract_weights(req.query, settings)  # noqa: E731
+
         query = SearchQuery.parse(req.query, max_results=settings.max_results_per_tool)
-        outcome = run_direct(query, backends, settings)
+        outcome = run_direct(query, backends, settings, weights_provider)
         hits = outcome.papers[:max_results]
+
+        if req.ranking == "auto" and outcome.weights is not None:
+            ranking = {"source": "llm", "weights": outcome.weights.model_dump()}
+        else:
+            # Absent request, unconfigured/failing LLM — either way the
+            # code-default weights scored the hits (reason, if any, is in
+            # errors["intent"]).
+            ranking = {"source": "default", "weights": None}
 
         errors = dict(outcome.errors)
         conclusion: Optional[str] = None
@@ -113,6 +143,7 @@ def create_app(
         return {
             "hits": [_hit_dict(p) for p in hits],
             "conclusion": conclusion,
+            "ranking": ranking,
             "usage": {"llm_tokens": llm_tokens},
             "errors": errors,
         }

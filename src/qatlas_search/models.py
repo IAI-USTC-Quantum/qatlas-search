@@ -53,8 +53,12 @@ class Paper(BaseModel):
     raw_rank: Optional[int] = None
     # The source's own relevance score, if it exposes one (OpenAlex/S2 do).
     raw_score: Optional[float] = None
-    # Composite score filled in by ranking.rank(); higher is better.
+    # Composite score filled in by scoring.score_papers(); higher is better.
     score: float = 0.0
+    # The bill for ``score``: weighted per-component contributions
+    # (lexical, phrase, citation, recency, agreement) that sum to ``score``
+    # exactly. Filled in by scoring.score_papers(); None until scored.
+    score_detail: Optional[dict[str, float]] = None
 
     def identity_key(self) -> str:
         """Best available stable identity for dedup.

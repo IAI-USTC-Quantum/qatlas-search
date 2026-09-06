@@ -30,10 +30,11 @@ def test_reads_search_section(tmp_path) -> None:
     assert s.openalex_email == "you@example.com"
     assert s.max_results_per_tool == 3
     assert s.default_tool_list() == ["arxiv", "openalex"]
-    assert s.weight_citation == 0.9
-    assert s.weight_lexical == 1.0  # untouched field keeps default
     assert s.service_token == "shared-secret"
     assert s.server_url is None  # top-level key is NOT picked up
+    # Scoring weights are code-only (qatlas_search.scoring): the YAML
+    # weight_citation key above is ignored like any unknown key.
+    assert not hasattr(s, "weights")
 
 
 def test_nested_agent_section_is_flattened(tmp_path) -> None:
@@ -113,6 +114,29 @@ def test_rag_updates_write_back_into_nested_section(tmp_path) -> None:
     # ...and the file still loads into matching Settings.
     s = get_settings(paths=[f])
     assert s.rag_enabled is True and s.rag_url == "http://rag:8700"
+
+
+def test_weight_keys_are_ignored_entirely(tmp_path) -> None:
+    # Scoring weights live in code (qatlas_search.scoring); weight_* keys in
+    # the YAML — flat, nested, or as a blob, valid or invalid — are unknown
+    # keys: ignored without degrading anything else to defaults.
+    f = tmp_path / "config.yaml"
+    f.write_text(
+        "search:\n"
+        "  service_token: keepme\n"
+        "  weight_lexical: 9.9\n"
+        "  weight_citation: heavy\n"
+        "  weights:\n"
+        "    weight_lexical: 2.0\n",
+        encoding="utf-8",
+    )
+    s = get_settings(paths=[f])
+    assert s.service_token == "keepme"
+    assert not hasattr(s, "weights")
+
+    g = tmp_path / "config2.yaml"
+    g.write_text("search:\n  service_port: 9000\n  weights: 5\n", encoding="utf-8")
+    assert get_settings(paths=[g]).service_port == 9000  # scalar blob ignored too
 
 
 def test_first_existing_path_wins(tmp_path) -> None:

@@ -6,7 +6,7 @@
 > top hits 写一段结论。pipeline 刻意简单：不加 agent 就直接返回命中列表。
 
 与向量 RAG（`qatlas_rag`）并列的另一条检索路径：RAG 走向量相似度，本服务走
-**严格文本匹配**（标题 / 摘要 / 元数据精准词项）+ log(引用量) 加权，无需 GPU、
+**严格文本匹配**（标题 / 摘要 / 元数据精准词项）+ 年均引用率加权，无需 GPU、
 无需向量库。qatlas-rag 服务也可以作为一个 fan-out 源接入本服务（`rag` backend，
 默认关闭，见下文"对 qatlas-rag 的依赖"）。
 
@@ -34,12 +34,15 @@
 ```
 POST /v1/search
   请求:  {"query": str, "max_results": int = 10,
-          "sources": [str] | null, "agent": bool = false}
+          "sources": [str] | null, "agent": bool = false,
+          "ranking": "auto" | null}
   响应:  {"hits": [{title, authors, year, doi, arxiv_id, url,
-                    venue, citations, source, score}],
+                    venue, citations, source, score, score_detail}],
           "conclusion": str | null,
+          "ranking": {"source": "llm"|"default",
+                      "weights": {...} | null},
           "usage": {"llm_tokens": int},
-          "errors": {backend: msg}}
+          "errors": {backend|intent|agent: msg}}
 
 GET /healthz → {"status": "ok", "agent_configured": bool,
                 "backends": {name: ready bool}}
@@ -51,6 +54,14 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
                          需重启生效
 ```
 
+- `score_detail` 是 `score` 的"账单"：五个加权分量（lexical / phrase /
+  citation / recency / agreement），之和恒等于 `score`。打分为**绝对分**——
+  同一篇论文在任何查询里分数恒定；引用分量按**年均引用率**（log 饱和）计，
+  时效分量为 5 年半衰期衰减。
+- `ranking: "auto"`（可选）开启逐请求排序意图：服务端用一次 LLM 调用
+  （复用下文 `agent:` 端点配置）从查询里抽取权重 θ，与 fan-out 并行、
+  夹紧后供本次打分；失败静默回退代码默认权重并记 `errors["intent"]`，
+  响应 `ranking` 块标明实际生效的权重来源。
 - `sources` 为 `null` 时用配置里的 `default_tools`；只会选择当前可用的 backend。
 - `max_results` 夹取到 1..100。
 - 配置了 `search.service_token` 时，`/v1/search` 与 `/v1/admin/*` 校验
@@ -106,14 +117,16 @@ search:
     model: my-model
     max_tokens: 1024
 
-  # --- 工具选择与排序 ---
+  # --- 工具选择 ---
   default_tools: arxiv,openalex,semantic_scholar,catalog
   max_results_per_tool: 10
   request_timeout: 20.0
-  weight_lexical: 1.0    # 排序权重：词项匹配（标题命中 > 摘要命中，引号短语逐字加权）
-  weight_citation: 0.6   # 排序权重：log(引用量) 集合内 min-max 归一
-  weight_recency: 0.2    # 排序权重：时效
 ```
+
+**排序权重是代码级配置**：打分逻辑与权重（lexical 1.0 / citation 0.6 /
+recency 0.2）定义在 `src/qatlas_search/scoring.py`，**不**通过 YAML 或
+`/v1/admin/*` 修改——YAML 里写 `weight_*` 会被当作未知 key 忽略。逐请求的
+权重调整用 `ranking: "auto"`（见上文接口协议）。
 
 LLM 调用是用 `requests` 直发 `{base_url}/chat/completions`，**不依赖** openai /
 anthropic SDK。

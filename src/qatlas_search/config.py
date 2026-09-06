@@ -79,11 +79,6 @@ class Settings(BaseModel):
     max_results_per_tool: int = 10
     request_timeout: float = 20.0
 
-    # --- ranking weights (the academic prior: lexical first, citations next) ---
-    weight_lexical: float = 1.0
-    weight_citation: float = 0.6
-    weight_recency: float = 0.2
-
     def default_tool_list(self) -> list[str]:
         return [t.strip() for t in self.default_tools.split(",") if t.strip()]
 
