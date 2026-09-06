@@ -98,7 +98,10 @@ def extract_weights(
                     {"role": "system", "content": _SYSTEM_PROMPT},
                     {"role": "user", "content": query},
                 ],
-                "max_tokens": 128,
+                # Reuse the conclusion agent's budget: reasoning-style models
+                # spend tokens on hidden reasoning before the JSON, so a tiny
+                # cap yields an empty content payload.
+                "max_tokens": settings.agent_max_tokens,
                 "temperature": 0,
             },
             timeout=settings.request_timeout,

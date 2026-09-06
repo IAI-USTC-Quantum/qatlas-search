@@ -177,8 +177,10 @@ def lexical_score(query: SearchQuery, paper: Paper) -> float:
 
 
 # Citation-rate saturation: citations-per-year that maps to a full 1.0
-# component (log1p knee). A code constant, like the weights.
-_CITATION_RATE_FULL = 100.0
+# component (log1p knee). A code constant, like the weights. 300 rather than
+# 100: top papers in this field routinely exceed 100 cites/year, and a lower
+# knee saturated the component for the whole first page of results.
+_CITATION_RATE_FULL = 300.0
 
 # Recency half-life in years: a paper loses half its recency credit every
 # this many years. A code constant, like the weights.
