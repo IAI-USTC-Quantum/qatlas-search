@@ -88,6 +88,14 @@ class Backend(ABC):
     #: user-supplied key beats the server-level fallback. None = no key slot.
     key_setting: str | None = None
     cost_tier: str = COST_FAST
+    #: Whether search() can resolve a paper by identity (DOI / arXiv id)
+    #: when the query has no text. Identity-only queries never reach the
+    #: others: the engine skips them without a call (an empty search string
+    #: is a per-backend 400 — "can't help", not "failed"), so a backend
+    #: with this bit set should itself return [] silently when the query's
+    #: identity is of a kind it cannot use (e.g. arXiv with a DOI-only
+    #: query).
+    supports_identity: bool = False
 
     #: populated by search() when a call fails, surfaced by the CLI in -v mode.
     last_error: str | None = None

@@ -26,6 +26,7 @@ class ArxivBackend(Backend):
     label = "arXiv"
     requires_key = False
     cost_tier = COST_FAST
+    supports_identity = True
 
     def _build_query(self, query: SearchQuery) -> str:
         # Quoted phrases become exact field matches; bare tokens AND together.
@@ -56,6 +57,23 @@ class ArxivBackend(Backend):
     def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
         self.last_error = None
         try:
+            if query.identity_only:
+                if not query.arxiv_id:
+                    # DOI-only identity: the arXiv API has no DOI lookup —
+                    # skip without a call, not as a failure.
+                    return []
+                # Identity lookup: id_list takes the identifier itself (old
+                # style "quant-ph/9508027" included); sortBy/sortOrder are
+                # search_query-only parameters.
+                resp = self._get(
+                    settings,
+                    _ARXIV_API,
+                    params={
+                        "id_list": query.arxiv_id,
+                        "max_results": query.max_results,
+                    },
+                )
+                return self._parse(resp.text)
             resp = self._get(
                 settings,
                 self._search_url(query),

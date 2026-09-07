@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from qatlas_search.backends.base import COST_MEDIUM, Backend
 from qatlas_search.config import Settings
-from qatlas_search.models import Paper, SearchQuery
+from qatlas_search.models import Paper, SearchQuery, normalize_doi
 
 _OPENALEX_WORKS = "https://api.openalex.org/works"
 
@@ -38,16 +38,29 @@ class OpenAlexBackend(Backend):
     requires_key = False
     key_setting = "openalex_api_key"
     cost_tier = COST_MEDIUM
+    supports_identity = True
 
     def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
         self.last_error = None
-        params = {
-            "search": query.text,
-            "per_page": query.max_results,
-            # Relevance first; citations enter via the ranker so the lexical
-            # signal isn't drowned out by a single mega-cited survey.
-            "sort": "relevance_score:desc",
-        }
+        if query.identity_only and not query.doi:
+            # arXiv-only identity: OpenAlex has no arXiv-id filter — skip
+            # without a call, not as a failure.
+            return []
+        if query.identity_only:
+            # Exact-identity lookup: the doi: filter matches at most one
+            # work, so there is nothing to sort by relevance.
+            params: dict = {
+                "filter": f"doi:{normalize_doi(query.doi or '')}",
+                "per_page": query.max_results,
+            }
+        else:
+            params = {
+                "search": query.text,
+                "per_page": query.max_results,
+                # Relevance first; citations enter via the ranker so the lexical
+                # signal isn't drowned out by a single mega-cited survey.
+                "sort": "relevance_score:desc",
+            }
         if settings.openalex_email:
             params["mailto"] = settings.openalex_email
         if settings.openalex_api_key:

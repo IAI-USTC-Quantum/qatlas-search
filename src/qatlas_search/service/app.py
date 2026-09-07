@@ -7,7 +7,9 @@ Wire contract::
                  "sources": [str] | null, "agent": bool = false,
                  "ranking": "auto" | null,
                  "mode": "fused" | "multi" = "fused",
-                 "api_keys": {backend: key} | null}
+                 "api_keys": {backend: key} | null,
+                 "arxiv_id": str | null, "doi": str | null,
+                 "title": str | null}
       response (mode=fused):
                  {"hits": [{title, abstract, authors, year, doi, arxiv_id,
                             url, venue, citations, source, score,
@@ -47,6 +49,17 @@ injects on behalf of the signed-in browser user; they override the
 server-level fallback for exactly the named backend. The service trusts
 its caller (network-internal, shared token) and never persists them.
 
+``arxiv_id`` / ``doi`` / ``title`` (all optional) let qatlasd forward a
+search entry that carries a paper identity instead of text: an empty
+``query`` with an identity runs an identity-aware lookup (arXiv ``id_list``,
+OpenAlex ``filter=doi:``, Semantic Scholar ``paper/{arXiv|DOI:...}``; the
+remaining backends are skipped without a call), an empty ``query`` with
+only a ``title`` searches on the title — mirroring qatlasd's own
+text-then-title query construction — and a request with none of the four
+is rejected with 400. Older qatlasd builds send none of these fields and
+get the exact previous behavior; newer ones may send them to an older
+qatlas-search, which ignores unknown fields.
+
 The pipeline is deliberately thin: fan out to the selected available
 backends (``engine.run_direct`` / ``engine.run_multi``), cap the merged
 hits at ``max_results`` (fused) or per-backend ``max_results`` (multi),
@@ -78,7 +91,9 @@ _MAX_KEY_LEN = 512
 
 
 class SearchRequest(BaseModel):
-    query: str
+    # Default "" rather than required: a request with no query at all hits
+    # the empty-search guard below (a clean 400) instead of a 422.
+    query: str = ""
     max_results: int = 10
     sources: Optional[list[str]] = None
     agent: bool = False
@@ -91,6 +106,13 @@ class SearchRequest(BaseModel):
     mode: str = "fused"
     # Per-user third-party keys injected by qatlasd (backend name -> key).
     api_keys: Optional[dict[str, str]] = None
+    # Paper identity forwarded by qatlasd when a search entry has an id but
+    # no text: an empty query + identity = identity-aware lookup; title is
+    # the text fallback when query is empty (same text-then-title order
+    # qatlasd itself uses).
+    arxiv_id: Optional[str] = None
+    doi: Optional[str] = None
+    title: Optional[str] = None
 
 
 def _sanitize_keys(raw: Optional[dict[str, str]]) -> dict[str, str]:
@@ -153,6 +175,20 @@ def create_app(
             raise HTTPException(status_code=400, detail="ranking must be 'auto'")
         if req.mode not in ("fused", "multi"):
             raise HTTPException(status_code=400, detail="mode must be 'fused' or 'multi'")
+        arxiv_id = (req.arxiv_id or "").strip() or None
+        doi = (req.doi or "").strip() or None
+        title = (req.title or "").strip()
+        text = req.query.strip()
+        if not text and not arxiv_id and not doi:
+            if title:
+                # qatlasd fills its query from the entry title when the text
+                # is empty; honor the same fallback when the field arrives.
+                text = title
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="empty search request: provide query, title, arxiv_id or doi",
+                )
         api_keys = _sanitize_keys(req.api_keys)
         max_results = min(max(req.max_results, 1), _MAX_RESULTS_CAP)
         names = req.sources if req.sources is not None else settings.default_tool_list()
@@ -171,7 +207,9 @@ def create_app(
             if req.mode == "multi"
             else settings.max_results_per_tool
         )
-        query = SearchQuery.parse(req.query, max_results=per_backend_budget)
+        query = SearchQuery.parse(
+            text, max_results=per_backend_budget, arxiv_id=arxiv_id, doi=doi
+        )
 
         if req.mode == "multi":
             outcome = run_multi(query, backends, settings, api_keys)
@@ -190,7 +228,7 @@ def create_app(
         if req.ranking == "auto":
             # The provider runs inside run_direct's pool, concurrently with
             # the backend fan-out (engine.py), so it adds no serial latency.
-            weights_provider = lambda: extract_weights(req.query, settings)  # noqa: E731
+            weights_provider = lambda: extract_weights(query.text, settings)  # noqa: E731
 
         outcome = run_direct(query, backends, settings, api_keys, weights_provider)
         hits = outcome.papers[:max_results]
@@ -208,7 +246,7 @@ def create_app(
         llm_tokens = 0
         if req.agent:
             try:
-                conclusion, llm_tokens = conclude(req.query, hits, settings)
+                conclusion, llm_tokens = conclude(query.text, hits, settings)
                 if conclusion is None and settings.agent_configured():
                     # Configured but failed: surface it instead of a silent null.
                     errors["agent"] = "agent conclusion unavailable"
