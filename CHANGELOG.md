@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) during pre-1.0 development.
 
+## v0.5.0 (2026-09-08)
+
+### Feat
+
+- **reinject 二轮检索**（预期流程图 NL/URL → 论文引擎的回边）：fused 模式下勾选同时含网页引擎与学术源时，网页命中不再进融合排名，而是派生 ≤3 条二轮查询——URL 通道（arxiv.org / doi.org / nature.com / springer 链接抽取标识符）经 v0.4.0 身份端点精确取回，NL 通道把网页标题做成引号短语——**只打一轮勾选的学术源**（sources 白名单从构造上不被超出；标识符无可解析目标时丢弃且不占派生名额）；纯网页勾选回退为网页直接参与排名。`REINJECT_ENABLED` 代码常量开关；`SearchOutcome.reinject_counts` 纯观测字段；二轮失败记 `errors["reinject"]`。Semantic Scholar 随统一身份模型成为二轮 id 目标（含引用数）。
+- **backend 失败契约迁移为 `(papers, error)` 元组**：`search()` 不再写实例 `last_error`（字段全仓删除），错误与论文走同一返回值——注册表单例在并发请求下的错误归属竞态由构造根治（丢失/张冠李戴不再可能）。`_collect_errors` 删除；`_fan_out` 与 reinject 逐查询聚合错误；契约违反（非元组返回/抛异常）失败进 errors 不外抛。**对外 wire 契约不变**；对内**新增 backend 需按新签名**（见 `base.py` docstring 与 merge 提交 e172702 的逐文件交代）。
+
+### Refactor
+
+- 测试：既有套件适配元组契约（含 21 处成功路径 `assert err is None`）；新增 `tests/test_reinject.py`（混合门控 / 白名单 / 路由 / 错误聚合 / 契约守卫）。
+- 版本号对齐：pyproject / `__init__.__version__` 随 VERSION 一并升级（v0.4.0 时两者遗留 0.3.0）。
+- `.claude/skills/qatlas-search/SKILL.md` 同步：23 源清单、multi / api_keys / 身份查询用法、reinject 语义。
+
 ## v0.4.0 (2026-09-07)
 
 ### Feat
