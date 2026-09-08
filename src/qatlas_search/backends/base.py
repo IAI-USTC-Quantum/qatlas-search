@@ -14,6 +14,9 @@ concurrently and report partial results.
 from __future__ import annotations
 
 import time
+import hashlib
+import threading
+from urllib.parse import urlsplit
 from abc import ABC, abstractmethod
 
 import requests
@@ -38,6 +41,30 @@ _BACKOFF_BASE = 0.5  # seconds; exponential: 0.5, 1.0, ...
 _RETRY_AFTER_CAP = 8  # honor 429 Retry-After but never block the batch this long
 
 
+class RequestSlots:
+    """Per-key, process-wide minimum start interval across requests and retries.
+
+    Run one search process per S2 key, or share an external limiter across replicas.
+    """
+    def __init__(self, clock=time.monotonic, sleep=time.sleep):
+        self.clock, self.sleep = clock, sleep
+        self.guard = threading.Lock()
+        self.slots = {}
+
+    def wait(self, key):
+        identity = hashlib.sha256(key.encode()).hexdigest()
+        with self.guard:
+            lock, last = self.slots.setdefault(identity, (threading.Lock(), [None]))
+        with lock:
+            now = self.clock()
+            if last[0] is not None:
+                self.sleep(max(0, last[0] + 1.0 - now))
+            last[0] = self.clock()
+
+
+_S2_SLOTS = RequestSlots()
+
+
 def request_with_retry(method: str, url: str, *, settings: Settings, **kwargs) -> requests.Response:
     """HTTP request with bounded retry/backoff on *transient* failures.
 
@@ -52,6 +79,8 @@ def request_with_retry(method: str, url: str, *, settings: Settings, **kwargs) -
     timeout = kwargs.pop("timeout", settings.request_timeout)
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         last = attempt == _MAX_ATTEMPTS
+        if urlsplit(url).hostname == 'api.semanticscholar.org':
+            _S2_SLOTS.wait((kwargs.get('headers') or {}).get('x-api-key', 'anonymous'))
         try:
             resp = requests.request(method, url, timeout=timeout, **kwargs)
         except (requests.Timeout, requests.ConnectionError):
