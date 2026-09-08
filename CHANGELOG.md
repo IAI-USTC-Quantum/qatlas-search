@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) during pre-1.0 development.
 
+## Unreleased
+
+### Feat
+
+- **可编程 Scorer 首版**：`ranking: "scorer"` + 严格 `scorer: {language, filter?, score}`；以 `qatlas-expr-v1` 提供白名单表达式、六个版本化特征、显式缺失值处理、过滤/条件/非线性函数、稳定排名。程序在合并后的完整候选集执行，不先用默认 scorer 截断；错误不静默回退。默认与 `ranking: "auto"` 语义保持不变。
+- **能力发现与解释**：新增鉴权 `GET /v1/scoring/capabilities`；自定义 ranking 返回实际程序、哈希、特征版本、参考年份和 custom 分数尺度。`explain: true` 返回同次执行的有界轨迹，custom 的 score_detail=null，不伪造五分量账单。
+- **CLI direct**：新增 `--ranking scorer --scorer-file`、`--explain`、本地 `--list-scoring-capabilities`；自定义 JSON 不缩进，保留分数精度和解释预算。未接通 qatlasd 的 server 路径在请求前明确拒绝新参数。
+
+### Safety / Limits
+
+- scorer 编译仅解析 AST 为受限不可变计划，不使用 eval/exec 或执行 Python 字节码；限制字节、节点、深度、候选与解释体积，检查有限数值和定义域，所有短路只执行选中路径。
+- 搜索在读请求体前校验服务令牌，实际流字节限 64 KiB；检查 UTF-8 编码和 JSON 嵌套，覆盖 ASGI root_path。新增 explain 验证不回显原始输入。
+
+### Fix
+
+- 修复 CLI `--direct --ranking auto` 将权重 provider 错传为 api_keys 的参数错位，改用关键字参数并增加真实 provider 调用回归测试。
+
+### Scope
+
+- 本次不修改版本号或发布镜像，不接入 qatlasd/网页，不实现独立 `/v1/rank`、候选导出或服务端 LLM 程序生成。详见 `docs/scorers.md`。
+
 ## v0.5.0 (2026-09-08)
 
 ### Feat

@@ -1,9 +1,10 @@
-"""Composite scoring — the single source of every paper score.
+"""Default/auto composite scoring and shared lexical primitives.
 
-Everything score-related lives here: the weights (:class:`ScoringWeights`),
-the score components, and :func:`score_papers` (applied by ``ranking.rank``).
-Other modules must not compute or assign ``paper.score``; they get scored
-papers from this file.
+The default formula, its weights (:class:`ScoringWeights`) and components live
+here. ``ranking.rank`` uses this implementation; ``ranking.rank_custom`` instead
+uses a caller-supplied program from ``qatlas_search.scorers``. A request selects
+exactly one strategy after merge. Backends and response serializers do not
+compute the final ranking.
 
     score = (w_lex * lexical(query, title+abstract)
           + w_cite * citation(log-saturated citation rate per year)
@@ -13,8 +14,9 @@ papers from this file.
 
 Every component is ABSOLUTE — a function of the query and the paper alone
 (plus the wall-clock year, injectable via ``now`` for deterministic tests).
-The same paper receives the same score no matter which other papers the
-search returned, so scores are comparable across queries and sessions.
+For fixed query, weights, merged paper record and year, the same paper scores
+identically regardless of other returned papers; changing those inputs can
+change its score.
 (Earlier versions min-max normalized citations/recency *within the result
 set*, which made each score relative to whatever the search returned.)
 

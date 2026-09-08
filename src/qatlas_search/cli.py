@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Optional
 
@@ -36,6 +37,8 @@ from qatlas_search.config import Settings, get_settings
 from qatlas_search.engine import run_direct
 from qatlas_search.intent import extract_weights
 from qatlas_search.models import Paper, SearchQuery
+from qatlas_search.scorers import ScorerError, capabilities, compile_scorer
+from qatlas_search.scorers.schema import MAX_PROGRAM_BYTES
 
 # Generous: server mode may include an LLM conclusion round-trip.
 _SERVER_TIMEOUT = 120.0
@@ -56,12 +59,11 @@ def _list_tools(settings: Settings) -> int:
     return 0
 
 
-def _paper_dict(p: Paper) -> dict:
-    # Emit the score AS the sum of its (rounded) components so the JSON
-    # invariant sum(score_detail.values()) == score holds to the last
-    # displayed digit (raw-float sums may differ by <=1 ulp of noise).
-    detail = {k: round(v, 4) for k, v in (p.score_detail or {}).items()}
-    return {
+def _paper_dict(p: Paper, *, custom: bool = False, explanation: dict | None = None) -> dict:
+    # Keep the legacy rounded component bill, but never apply it to a custom
+    # score: custom values can be negative and carry more than four decimals.
+    detail = {} if custom else {k: round(v, 4) for k, v in (p.score_detail or {}).items()}
+    result = {
         "title": p.title,
         "authors": p.authors,
         "year": p.year,
@@ -71,12 +73,18 @@ def _paper_dict(p: Paper) -> dict:
         "url": p.url,
         "venue": p.venue,
         "source": p.source,
-        "score": round(sum(detail.values()), 4) if detail else round(p.score, 4),
+        "score": p.score if custom else (round(sum(detail.values()), 4) if detail else round(p.score, 4)),
         "score_detail": detail or None,
     }
+    if custom and explanation is not None:
+        result["score_explanation"] = explanation
+    return result
 
 
-def _print_human(papers: list[Paper], top: int) -> None:
+def _print_human(
+    papers: list[Paper], top: int, *, custom: bool = False,
+    explanations: list[dict] | None = None,
+) -> None:
     if not papers:
         print("No results.", file=sys.stderr)
         return
@@ -85,12 +93,68 @@ def _print_human(papers: list[Paper], top: int) -> None:
         year = p.year or "----"
         ident = p.doi or p.arxiv_id or ""
         print(f"{i:>2}. [{year}] {p.title}")
+        score = str(p.score) if custom else f"{p.score:.3f}"
         print(
-            f"    score={p.score:.3f}  citations={cites}  sources={p.source}"
+            f"    score={score}  citations={cites}  sources={p.source}"
             + (f"  {ident}" if ident else "")
         )
         if p.url:
             print(f"    {p.url}")
+        if custom and explanations is not None and i <= len(explanations):
+            print("    " + json.dumps({"score_explanation": explanations[i - 1]}, ensure_ascii=False))
+
+
+class _CLIError(Exception):
+    """Safe local validation detail, without OS paths or raw input echoes."""
+
+    def __init__(self, code: str, message: str, field: str):
+        self.detail = {"code": code, "message": message, "field": field}
+        super().__init__(message)
+
+
+def _validate_scorer_args(args: argparse.Namespace) -> None:
+    custom = args.ranking == "scorer"
+    has_file = args.scorer_file is not None
+    if not args.direct and (custom or has_file or args.explain):
+        raise _CLIError(
+            "scorer_server_unsupported",
+            "Scorer parameters and --explain are not supported in server mode; use --direct.",
+            "ranking",
+        )
+    if custom and not has_file:
+        raise _CLIError("scorer_required", "--ranking scorer requires --scorer-file.", "scorer_file")
+    if has_file and not custom:
+        raise _CLIError("scorer_mode_mismatch", "--scorer-file requires --ranking scorer.", "ranking")
+    if custom:
+        if args.top <= 0:
+            raise _CLIError("invalid_top", "--top must be greater than zero in scorer mode.", "top")
+        if args.max_results is not None and args.max_results <= 0:
+            raise _CLIError(
+                "invalid_max_results", "--max-results must be greater than zero in scorer mode.", "max_results"
+            )
+
+
+def _read_scorer_program(path: str):
+    # Bound the binary read before decoding or parsing. stat() alone would be
+    # racy and would not protect against special files or a growing file.
+    try:
+        with Path(path).open("rb") as stream:
+            raw = stream.read(MAX_PROGRAM_BYTES + 1)
+    except (OSError, ValueError):
+        raise _CLIError("scorer_file_error", "Cannot read scorer file.", "scorer_file") from None
+    if len(raw) > MAX_PROGRAM_BYTES:
+        raise _CLIError(
+            "scorer_too_large", f"Scorer file exceeds the {MAX_PROGRAM_BYTES}-byte limit.", "scorer_file"
+        )
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _CLIError("scorer_encoding_error", "Scorer file must be UTF-8.", "scorer_file") from None
+    try:
+        program = json.loads(text)
+    except (ValueError, RecursionError):
+        raise _CLIError("scorer_json_error", "Scorer file must contain valid JSON.", "scorer_file") from None
+    return compile_scorer(program)
 
 
 def _resolve_server(args: argparse.Namespace) -> tuple[Optional[str], Optional[str]]:
@@ -221,8 +285,15 @@ def _run_server(args: argparse.Namespace) -> int:
 
 
 def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
+    # Static errors must fail before availability checks, key injection or any
+    # search/intent call. Compile once and share that plan with the engine.
+    scorer = _read_scorer_program(args.scorer_file) if args.ranking == "scorer" else None
     if args.max_results is not None:
         settings.max_results_per_tool = args.max_results
+    if scorer is not None and settings.max_results_per_tool <= 0:
+        raise _CLIError(
+            "invalid_max_results", "Configured max results must be greater than zero in scorer mode.", "max_results"
+        )
 
     requested = (
         [t.strip() for t in args.tools.split(",") if t.strip()]
@@ -243,11 +314,17 @@ def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
     if args.verbose:
         print(f"# tools: {', '.join(b.name for b in backends)}", file=sys.stderr)
 
+    scorer_options = (
+        {"scorer": scorer, "explain": args.explain, "explain_top": max(args.top, 0),
+         "as_of_year": args.as_of_year}
+        if scorer is not None else {}
+    )
     outcome = run_direct(
         query,
         backends,
         settings,
-        (lambda: extract_weights(args.query, settings)) if args.ranking == "auto" else None,
+        weights_provider=(lambda: extract_weights(args.query, settings)) if args.ranking == "auto" else None,
+        **scorer_options,
     )
     if args.ranking == "auto":
         src = "llm" if outcome.weights is not None else "default"
@@ -275,19 +352,30 @@ def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
             file=sys.stderr,
         )
 
+    explanations = outcome.score_explanations if scorer is not None and args.explain else None
     if args.json:
         payload: dict = {
             "query": query.text,
-            "results": [_paper_dict(p) for p in outcome.papers[: args.top]],
+            "results": [
+                _paper_dict(
+                    p, custom=scorer is not None,
+                    explanation=explanations[i] if explanations is not None and i < len(explanations) else None,
+                )
+                for i, p in enumerate(outcome.papers[: args.top])
+            ],
         }
-        if args.ranking == "auto":
+        if scorer is not None:
+            payload["ranking"] = outcome.scorer_ranking
+        elif args.ranking == "auto":
             payload["ranking"] = {
                 "source": "llm" if outcome.weights is not None else "default",
                 "weights": outcome.weights.model_dump() if outcome.weights else None,
             }
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        # Do not inflate bounded custom traces with pretty-print indentation.
+        # Legacy default/auto JSON remains pretty-printed for compatibility.
+        print(json.dumps(payload, ensure_ascii=False, indent=None if scorer is not None else 2))
     else:
-        _print_human(outcome.papers, args.top)
+        _print_human(outcome.papers, args.top, custom=scorer is not None, explanations=explanations)
     return 0
 
 
@@ -321,10 +409,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--ranking",
-        choices=("auto",),
+        choices=("auto", "scorer"),
         default=None,
-        help="Extract ranking weights from the query with one LLM call "
-        "(direct mode; needs the agent LLM configured)",
+        help="Direct mode: auto extracts weights with one configured LLM call; "
+        "scorer executes the program supplied by --scorer-file.",
+    )
+    p.add_argument("--scorer-file", metavar="PATH", help="UTF-8 JSON scoring program (direct scorer mode; max 4 KiB)")
+    p.add_argument("--explain", action="store_true", help="Include custom score execution trees (direct mode)")
+    p.add_argument(
+        "--list-scoring-capabilities", action="store_true",
+        help="Print local scoring capabilities as JSON; no query or configuration required",
     )
     p.add_argument("--max-results", type=int, default=None, help="Max hits to return")
     p.add_argument("--top", type=int, default=15, help="How many ranked results to show")
@@ -334,19 +428,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    as_of_year = date.today().year
     args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
-    settings = get_settings()
+    args.as_of_year = as_of_year
+    if args.list_scoring_capabilities:
+        print(json.dumps(capabilities(), ensure_ascii=False, indent=2))
+        return 0
 
-    if args.list_tools:
-        return _list_tools(settings)
+    try:
+        # Server scorer options fail before config loading or auth resolution,
+        # including --explain without an explicit --ranking scorer.
+        _validate_scorer_args(args)
+        settings = get_settings()
+        if args.list_tools:
+            return _list_tools(settings)
 
-    if not args.query:
-        print("error: a query is required (or use --list-tools)", file=sys.stderr)
-        return 2
+        if not args.query:
+            print("error: a query is required (or use --list-tools or --list-scoring-capabilities)", file=sys.stderr)
+            return 2
 
-    if args.direct:
-        return _run_direct(args, settings)
-    return _run_server(args)
+        if args.direct:
+            return _run_direct(args, settings)
+        return _run_server(args)
+    except (ScorerError, _CLIError) as exc:
+        print(json.dumps({"detail": exc.detail}, ensure_ascii=False), file=sys.stderr)
+        return 2 if isinstance(exc, _CLIError) else 1
 
 
 if __name__ == "__main__":

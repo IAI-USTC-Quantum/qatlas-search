@@ -4,7 +4,8 @@ The complaint that motivated this package: vector similarity matches concepts
 badly for literature lookup. This module collapses the multi-backend fan-out
 into one record per paper (``merge``), applies the lexical-first composite
 score — whose components and weights live in ``qatlas_search.scoring`` — and
-returns the list sorted by that score.
+returns the list sorted by that score. ``rank_custom`` shares the same merge
+but selects only the caller's compiled program, never the default formula.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Optional
 
 from qatlas_search.models import Paper, SearchQuery, normalize_title
 from qatlas_search.scoring import ScoringWeights, score_papers
+from qatlas_search.scorers import CompiledScorer, ScoredBatch, rank_candidates
 
 
 def _paper_keys(p: Paper) -> list[str]:
@@ -122,3 +124,24 @@ def rank(
     score_papers(query, merged, weights or ScoringWeights())
     merged.sort(key=lambda p: p.score, reverse=True)
     return merged
+
+
+def rank_custom(
+    query: SearchQuery,
+    papers: list[Paper],
+    scorer: CompiledScorer,
+    *,
+    as_of_year: int,
+    explain: bool = False,
+    explain_top: int = 100,
+) -> ScoredBatch:
+    """Merge first, then run only the custom scorer, with no default top-k cut.
+
+    The runtime enforces its candidate limit on the actual merged set: backend
+    budgets are only upper bounds and cannot prove that deduplicated hits exceed
+    the cap. It produces either a complete ranking or a structured ScorerError.
+    """
+    return rank_candidates(
+        query, merge(papers), scorer, as_of_year=as_of_year,
+        explain=explain, explain_top=explain_top,
+    )

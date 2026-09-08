@@ -38,11 +38,13 @@
 POST /v1/search
   请求:  {"query": str = "", "max_results": int = 10,
           "sources": [str] | null, "agent": bool = false,
-          "ranking": "auto" | null,
+          "ranking": "auto" | "scorer" | null,
+          "scorer": {"language", "filter"?, "score"} | null,
+          "explain": bool = false,
           "mode": "fused" | "multi" = "fused",
           "api_keys": {backend: key} | null,
           "arxiv_id": str | null, "doi": str | null, "title": str | null}
-  响应(fused): {"hits": [{title, authors, year, doi, arxiv_id, url,
+  响应(fused 默认/auto): {"hits": [{title, abstract, authors, year, doi, arxiv_id, url,
                     venue, citations, source, score, score_detail,
                     raw_rank, raw_score}],
           "conclusion": str | null,
@@ -61,6 +63,8 @@ GET /v1/backends → {"backends": [{name, label, category,
                   # backend 目录：qatlasd 据此渲染前端复选框；
                   # available 只反映服务端 key/配置，不含请求级 key
 
+GET /v1/scoring/capabilities → 版本化评分语法、特征、函数、资源限额及示例
+
 GET /healthz → {"status": "ok", "agent_configured": bool,
                 "backends": {name: ready bool}}
 
@@ -71,9 +75,9 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
                          需重启生效
 ```
 
-- `score_detail` 是 `score` 的"账单"：五个加权分量（lexical / phrase /
+- 默认/auto 的 `score_detail` 是 `score` 的"账单"：五个加权分量（lexical / phrase /
   citation / recency / agreement），之和恒等于 `score`。打分为**绝对分**——
-  同一篇论文在任何查询里分数恒定；引用分量按**年均引用率**（log 饱和）计，
+  固定查询、权重、合并记录与年份时，不依赖其他候选；引用分量按**年均引用率**（log 饱和）计，
   时效分量为 5 年半衰期衰减。multi 模式的原始命中不打分（score 恒 0）。
 - `ranking: "auto"`（可选，仅 fused 模式）开启逐请求排序意图：服务端用一次
   LLM 调用（复用下文 `agent:` 端点配置）从查询里抽取权重 θ，与 fan-out
@@ -86,7 +90,8 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
   `min(max_results, max_results_per_tool)`。
 - `api_keys` 由 qatlasd 注入（当前用户在网页端配置的第三方 key），只覆盖对应
   backend，服务端 YAML 里的同名 key 是兜底；本服务不持久化任何请求级 key。
-- `mode: "multi"` 时忽略 `agent` 与 `ranking`（没有融合后的 top 集合）。
+- `mode: "multi"` 时忽略 `agent` 与合法的 `ranking: "auto"`（没有融合后的 top 集合）；
+  不支持 `ranking: "scorer"`，该组合返回 400。
 - **身份查询**（v0.4.0）：`query` 为空而 `arxiv_id` / `doi` 在场时走精确取回而非
   空搜索 fan-out——只调能解析身份的源（arXiv `id_list`、OpenAlex `filter=doi:`、
   Semantic Scholar `paper/arXiv:…` / `paper/DOI:…` 单对象端点），其余源静默跳过
@@ -99,14 +104,53 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
   论文并入结果按用户原始查询统一打分。纯网页勾选不触发二轮（网页命中直接
   参与排名）；二轮失败记 `errors["reinject"]`，不影响一轮结果。开关为
   `reinject.py` 的 `REINJECT_ENABLED` 代码常量。
-- 配置了 `search.service_token` 时，`/v1/search`、`/v1/backends` 与 `/v1/admin/*`
-  校验 `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
+- 配置了 `search.service_token` 时，`/v1/search`、`/v1/backends`、
+  `/v1/scoring/capabilities` 与 `/v1/admin/*` 校验 `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
   不符返回 401；`/healthz` 始终开放，供探针使用。
 - `/v1/admin/*` 供 qatlasd 管理页代理调用：manifest 中 secret 字段永远打码，
   更新里填打码串 / null / 空串表示"不修改"；配置文件缺失或只读挂载时 PUT
   返回 500。
 - `agent: true` 且服务端已配置 LLM 时，返回里多一段 `conclusion`；agent 失败不会
   拖垮响应，而是记入 `errors["agent"]`。
+
+## 可编程 Scorer（首版）
+
+排序模式明确分为三条：缺省/null 用默认公式；`ranking: "auto"` **保留原 LLM 配权重路径**；
+`ranking: "scorer"` 执行调用方提交的受限程序，不自动调用 LLM 写程序。
+
+```json
+{
+  "query": "surface code threshold",
+  "ranking": "scorer",
+  "scorer": {
+    "language": "qatlas-expr-v1",
+    "filter": "lexical >= 0.6",
+    "score": "log1p(coalesce(citations, 0))"
+  },
+  "explain": true
+}
+```
+
+- 六个特征：`lexical`、`phrase`、`citations`、`year`、`age_years`、`source_count`。
+- 支持算术、门槛、条件分支和非线性函数；nullable 特征必须显式处理，不强制词法优先。
+- scorer 在完整合并候选上执行，再截 top-k；保留身份路由和网页反喂规则。
+- 自定义 `score` 为有限浮点值，不强制 0～1、不舍入，`score_detail` 为 null；
+  `explain: true` 增加有界的真实执行解释。响应 ranking 返回实际程序、哈希、特征版本及参考年份。
+- 程序错误明确返回 413/422，**不回退默认**；模式冲突返回 400。
+- 搜索请求体限 64 KiB、UTF-8 JSON、容器嵌套 64；scorer 对象限 4 KiB、256 AST 节点、
+  深度 32；自定义评分最多 1,000 个合并候选，解释 JSON 列表预算 64 KiB。
+- **当前只支持微服务 HTTP 和 CLI direct**；qatlasd/网页尚未在本次接入，默认 server CLI
+  会拒绝 scorer/file/explain 参数。未实现独立重排、候选导出或自动生成循环。
+
+```bash
+qatlas-search --list-scoring-capabilities
+qatlas-search --direct "surface code threshold" --ranking scorer \
+  --scorer-file examples/scorers/classic.json --explain --json
+```
+
+完整类型、短路规则、错误码及接入说明见 [Scorer 使用指南](docs/scorers.md)，
+另有 [近期论文](examples/scorers/recent.json)、[高引用经典](examples/scorers/classic.json)、
+[年均引用](examples/scorers/annual-rate.json) 程序示例。
 
 ## 配置
 
@@ -173,7 +217,7 @@ search:
   request_timeout: 20.0
 ```
 
-**排序权重是代码级配置**：打分逻辑与权重（lexical 1.0 / citation 0.6 /
+**默认公式的排序权重是代码级配置**：打分逻辑与权重（lexical 1.0 / citation 0.6 /
 recency 0.2）定义在 `src/qatlas_search/scoring.py`，**不**通过 YAML 或
 `/v1/admin/*` 修改——YAML 里写 `weight_*` 会被当作未知 key 忽略。逐请求的
 权重调整用 `ranking: "auto"`（见上文接口协议）。

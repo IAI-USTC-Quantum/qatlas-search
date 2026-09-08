@@ -5,7 +5,9 @@ Wire contract::
     POST /v1/search
       request:  {"query": str, "max_results": int = 10,
                  "sources": [str] | null, "agent": bool = false,
-                 "ranking": "auto" | null,
+                 "ranking": "auto" | "scorer" | null,
+                 "scorer": {"language", "filter"?, "score"} | null,
+                 "explain": bool = false,
                  "mode": "fused" | "multi" = "fused",
                  "api_keys": {backend: key} | null,
                  "arxiv_id": str | null, "doi": str | null,
@@ -31,6 +33,14 @@ Wire contract::
     GET /v1/backends -> {"backends": [{name, label, category,
                                        requires_key, user_key, available}]}
 
+    GET /v1/scoring/capabilities -> versioned scorer grammar/features/limits
+
+    Custom ranking: ranking.source="scorer" includes the effective program,
+    hash, feature_version, as_of_year, score_scale="custom" and weights=null.
+    Its hit score is finite and unrounded (not bounded to 0..1), score_detail
+    is null, and explain=true adds bounded score_explanation traces.
+    Explicit invalid programs fail with 413/422 and never silently fall back.
+
     GET /healthz -> {"status": "ok", "agent_configured": bool,
                      "backends": {name: ready bool}}
 
@@ -38,7 +48,7 @@ Wire contract::
     PUT /v1/admin/config   -> persist updates into the loaded YAML config
 
 Auth: when ``settings.service_token`` is set, ``/v1/search``,
-``/v1/backends`` and ``/v1/admin/*`` require a matching
+``/v1/backends``, ``/v1/scoring/capabilities`` and ``/v1/admin/*`` require a matching
 ``Authorization: Bearer <token>`` header (the value matches qatlasd's
 ``search.remote.token`` — qatlasd terminates user auth / metering and
 presents this shared token). ``/healthz`` stays open for load-balancer
@@ -70,11 +80,13 @@ set to conclude over).
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from qatlas_search import __version__
 from qatlas_search.agent import conclude
@@ -84,6 +96,8 @@ from qatlas_search.engine import run_direct, run_multi
 from qatlas_search.intent import extract_weights
 from qatlas_search.models import Paper, SearchQuery
 from qatlas_search.service.admin import register_admin_routes
+from qatlas_search.service.body_limit import SearchBodyLimitMiddleware
+from qatlas_search.scorers import ScorerError, capabilities, compile_scorer
 
 _MAX_RESULTS_CAP = 100
 _MAX_API_KEYS = 32
@@ -101,6 +115,10 @@ class SearchRequest(BaseModel):
     # run concurrently with the backend fan-out; absent = code defaults.
     # (fused mode only — multi never ranks.)
     ranking: Optional[str] = None
+    # Validate this object with the shared compiler after mode/auth checks, so
+    # API and CLI report the same bounded errors without echoing raw inputs.
+    scorer: Any = Field(default=None, description="qatlas-expr-v1 program; requires ranking=scorer")
+    explain: Any = Field(default=False, description="Boolean; include scorer execution explanations")
     # "fused" (default): merge + rank across backends, one hit list.
     # "multi": one raw hit list per backend, in the source's own order.
     mode: str = "fused"
@@ -127,13 +145,13 @@ def _sanitize_keys(raw: Optional[dict[str, str]]) -> dict[str, str]:
     return out
 
 
-def _hit_dict(p: Paper) -> dict:
+def _hit_dict(p: Paper, *, custom: bool = False, explanation: Optional[dict] = None) -> dict:
     # Emit the score AS the sum of its (rounded) components so the wire
     # invariant sum(score_detail.values()) == score holds to the last
     # displayed digit (a consumer summing the raw floats sees <=1 ulp of
     # binary-rounding noise; rounding that sum to 4dp lands exactly on score).
     detail = {k: round(v, 4) for k, v in (p.score_detail or {}).items()}
-    return {
+    hit = {
         "title": p.title,
         "abstract": p.abstract,
         "authors": p.authors,
@@ -149,6 +167,12 @@ def _hit_dict(p: Paper) -> dict:
         "raw_rank": p.raw_rank,
         "raw_score": p.raw_score,
     }
+    if custom:
+        hit["score"] = p.score
+        hit["score_detail"] = None
+        if explanation is not None:
+            hit["score_explanation"] = explanation
+    return hit
 
 
 def create_app(
@@ -157,6 +181,11 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     app = FastAPI(title="qatlas-search", version=__version__)
+    app.add_middleware(SearchBodyLimitMiddleware, service_token=settings.service_token)
+
+    @app.exception_handler(ScorerError)
+    async def scorer_error_handler(request, exc: ScorerError):
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
     def _check_token(authorization: Optional[str]) -> None:
         if settings.service_token and authorization != f"Bearer {settings.service_token}":
@@ -171,10 +200,22 @@ def create_app(
     @app.post("/v1/search")
     def search(req: SearchRequest, authorization: Optional[str] = Header(default=None)):
         _check_token(authorization)
-        if req.ranking not in (None, "auto"):
-            raise HTTPException(status_code=400, detail="ranking must be 'auto'")
+        as_of_year = date.today().year
+        if type(req.explain) is not bool:
+            raise ScorerError("type", "explain must be a boolean", field="explain")
+        if req.ranking not in (None, "auto", "scorer"):
+            raise HTTPException(status_code=400, detail="ranking must be 'auto' or 'scorer'")
         if req.mode not in ("fused", "multi"):
             raise HTTPException(status_code=400, detail="mode must be 'fused' or 'multi'")
+        if req.ranking == "scorer":
+            if req.scorer is None:
+                raise HTTPException(status_code=400, detail="ranking=scorer requires a scorer program")
+            if req.mode == "multi":
+                raise HTTPException(status_code=400, detail="ranking=scorer requires mode=fused")
+        elif req.scorer is not None:
+            raise HTTPException(status_code=400, detail="scorer requires ranking=scorer")
+        # Parse/type-check before selecting or invoking any backend/LLM.
+        scorer = compile_scorer(req.scorer) if req.ranking == "scorer" else None
         arxiv_id = (req.arxiv_id or "").strip() or None
         doi = (req.doi or "").strip() or None
         title = (req.title or "").strip()
@@ -230,10 +271,19 @@ def create_app(
             # the backend fan-out (engine.py), so it adds no serial latency.
             weights_provider = lambda: extract_weights(query.text, settings)  # noqa: E731
 
-        outcome = run_direct(query, backends, settings, api_keys, weights_provider)
+        if scorer is None:
+            outcome = run_direct(query, backends, settings, api_keys, weights_provider)
+        else:
+            outcome = run_direct(
+                query, backends, settings, api_keys,
+                scorer=scorer, explain=req.explain, explain_top=max_results,
+                as_of_year=as_of_year,
+            )
         hits = outcome.papers[:max_results]
 
-        if req.ranking == "auto" and outcome.weights is not None:
+        if scorer is not None:
+            ranking = outcome.scorer_ranking
+        elif req.ranking == "auto" and outcome.weights is not None:
             ranking = {"source": "llm", "weights": outcome.weights.model_dump()}
         else:
             # Absent request, unconfigured/failing LLM — either way the
@@ -253,8 +303,15 @@ def create_app(
             except Exception as exc:  # noqa: BLE001 - conclude() never raises; belt and suspenders
                 errors["agent"] = f"{type(exc).__name__}: {exc}"
 
+        explanations = outcome.score_explanations or []
         return {
-            "hits": [_hit_dict(p) for p in hits],
+            "hits": [
+                _hit_dict(
+                    p, custom=scorer is not None,
+                    explanation=explanations[i] if i < len(explanations) else None,
+                )
+                for i, p in enumerate(hits)
+            ],
             "conclusion": conclusion,
             "ranking": ranking,
             "usage": {"llm_tokens": llm_tokens},
@@ -268,6 +325,12 @@ def create_app(
         NOT include per-request keys — the caller combines it with those."""
         _check_token(authorization)
         return {"backends": [backend_meta(b, settings) for b in all_backends()]}
+
+    @app.get("/v1/scoring/capabilities")
+    def scoring_capabilities(authorization: Optional[str] = Header(default=None)):
+        """Versioned, key-free programming reference for callers and agents."""
+        _check_token(authorization)
+        return capabilities()
 
     @app.get("/healthz")
     def healthz():

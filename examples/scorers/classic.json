@@ -1,0 +1,5 @@
+{
+  "language": "qatlas-expr-v1",
+  "filter": "lexical >= 0.6 and not is_missing(citations)",
+  "score": "log1p(coalesce(citations, 0))"
+}

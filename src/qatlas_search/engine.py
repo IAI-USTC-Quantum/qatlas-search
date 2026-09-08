@@ -16,7 +16,9 @@ Two result modes share the same fan-out:
   the fan-out instead of adding serial latency; the extracted
   :class:`~qatlas_search.scoring.ScoringWeights` are handed to ``rank``
   and recorded on the outcome (``weights`` field), so the response can
-  report which θ actually scored the hits.
+  report which θ actually scored the hits. A compiled ``scorer`` instead
+  selects ``ranking.rank_custom`` on the full merged pool, without an intent
+  call or default-score pass; program failures propagate explicitly.
 - ``run_multi`` — the per-backend *raw* path. No merge, no scoring: each
   backend's hits come back in the source's own order under the backend's
   name, so the caller can render one result list per platform.
@@ -38,12 +40,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Mapping, Optional
 
 from qatlas_search.backends.base import CATEGORY_WEB, Backend
 from qatlas_search.config import Settings
 from qatlas_search.models import Paper, SearchQuery
-from qatlas_search.ranking import rank
+from qatlas_search.ranking import rank, rank_custom
+from qatlas_search.scorers import CompiledScorer, ranking_metadata
 from qatlas_search.reinject import REINJECT_ENABLED, expand as _expand
 from qatlas_search.scoring import ScoringWeights
 
@@ -62,6 +66,10 @@ class SearchOutcome:
     #: stage. Never consulted by merge/rank; ``per_backend_counts`` above
     #: keeps its round-1-only meaning.
     reinject_counts: dict[str, int] = field(default_factory=dict)
+    #: Present only for a caller-supplied compiled scoring program.
+    scorer_ranking: Optional[dict] = None
+    #: Corresponds to the first explain_top ranked papers, never raw backend hits.
+    score_explanations: Optional[list[dict]] = None
 
 
 @dataclass
@@ -157,7 +165,17 @@ def run_direct(
     settings: Settings,
     api_keys: Optional[Mapping[str, str]] = None,
     weights_provider: Optional[WeightsProvider] = None,
+    *,
+    scorer: Optional[CompiledScorer] = None,
+    explain: bool = False,
+    explain_top: int = 100,
+    as_of_year: Optional[int] = None,
 ) -> SearchOutcome:
+    # Freeze custom-scoring context before any network calls, not after fan-out.
+    if scorer is not None and weights_provider is not None:
+        raise ValueError("scorer and weights_provider are mutually exclusive")
+    if scorer is not None and as_of_year is None:
+        as_of_year = date.today().year
     per_backend, errors, weights, intent_reason = _fan_out(
         query, backends, settings, api_keys, weights_provider
     )
@@ -191,13 +209,28 @@ def run_direct(
 
     if intent_reason:
         errors["intent"] = intent_reason
-    ranked = rank(query, raw, weights)
+    scorer_ranking = None
+    explanations = None
+    if scorer is None:
+        ranked = rank(query, raw, weights)
+    else:
+        # Select exactly one scorer on the entire merged pool; explicit program
+        # failures propagate to the API/CLI, never fall back or become source errors.
+        batch = rank_custom(
+            query, raw, scorer, as_of_year=as_of_year,
+            explain=explain, explain_top=explain_top,
+        )
+        ranked = batch.papers
+        explanations = batch.explanations
+        scorer_ranking = ranking_metadata(scorer, as_of_year)
     return SearchOutcome(
         papers=ranked,
         per_backend_counts=counts,
         errors=errors,
         weights=weights,
         reinject_counts=reinject_counts,
+        scorer_ranking=scorer_ranking,
+        score_explanations=explanations,
     )
 
 

@@ -20,8 +20,9 @@ Layout
 - ``qatlas_search.backends``  — one search backend per source (arXiv, OpenAlex,
   Semantic Scholar, Crossref, and the qatlasd paper catalog).
 - ``qatlas_search.ranking``   — merge duplicate hits across backends, then rank.
-- ``qatlas_search.scoring``   — the composite paper score + its weights (the
-  single source of ``paper.score``; everything else consumes it from here).
+- ``qatlas_search.scoring``   — the default/auto composite score + its weights.
+- ``qatlas_search.scorers``   — caller-supplied, restricted scoring programs;
+  ranking selects exactly one scoring strategy after merging.
 - ``qatlas_search.engine``    — run the selected backends concurrently + rank.
 - ``qatlas_search.agent``     — optional LLM conclusion over the top hits.
 - ``qatlas_search.service``   — the FastAPI app (``/v1/search``, ``/healthz``).

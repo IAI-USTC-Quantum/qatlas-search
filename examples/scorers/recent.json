@@ -1,0 +1,4 @@
+{
+  "language": "qatlas-expr-v1",
+  "score": "lexical * exp(-coalesce(age_years, 10) / 2)"
+}

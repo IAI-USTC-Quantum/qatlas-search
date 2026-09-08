@@ -1,0 +1,5 @@
+{
+  "language": "qatlas-expr-v1",
+  "filter": "not is_missing(citations) and not is_missing(age_years)",
+  "score": "lexical * log1p(coalesce(citations, 0) / max(coalesce(age_years, 1), 1))"
+}
