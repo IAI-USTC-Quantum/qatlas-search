@@ -17,6 +17,15 @@ def _q(text: str = "surface code", n: int = 5) -> SearchQuery:
     return SearchQuery.parse(text, max_results=n)
 
 
+def _desc(q: SearchQuery) -> str:
+    """A stable one-line description of a (possibly identity-only) query."""
+    if q.arxiv_id:
+        return f"arxiv:{q.arxiv_id}"
+    if q.doi:
+        return f"doi:{q.doi}"
+    return q.text
+
+
 class FakeScholarly(Backend):
     """Records every received query; returns one paper per query."""
 
@@ -27,8 +36,8 @@ class FakeScholarly(Backend):
         self.queries: list[str] = []
 
     def search(self, query, settings):
-        self.queries.append(query.text)
-        return [Paper(title=f"found {query.text}", source=self.name)], None
+        self.queries.append(_desc(query))
+        return [Paper(title=f"found {_desc(query)}", source=self.name)], None
 
 
 class FakeWeb(Backend):
@@ -178,14 +187,19 @@ def test_derive_filters_ids_by_owner_and_frees_slots() -> None:
               url="https://doi.org/10.1038/s41586-019-1666-5"),
         Paper(title="Blog about physics", source="t", raw_rank=3, url=None),
     ]
-    # No owner selected: both ids are dropped without burning slots and
-    # the titles take all three NL slots instead.
-    texts = [q.text for q in reinject.derive_queries(orig, hits, {"myscholar"})]
-    assert texts == ['"Paper one page"', '"Paper two page"', '"Blog about physics"']
-    # Owner selected: the exact id wins and consumes its hit (no title query).
-    texts = [q.text for q in reinject.derive_queries(orig, hits, {"arxiv"})]
-    assert texts[0] == "arxiv:2301.03019"
-    assert '"Paper one page"' not in texts
+    # No id-capable target selected: both ids are dropped without burning
+    # slots and the titles take all three NL slots instead.
+    qs = reinject.derive_queries(orig, hits, {"myscholar"})
+    assert [_desc(q) for q in qs] == [
+        '"Paper one page"', '"Paper two page"', '"Blog about physics"'
+    ]
+    assert not any(q.arxiv_id or q.doi for q in qs)  # identity dropped entirely
+    # An id-capable target selected: the exact identity query wins and
+    # consumes its hit (no title query for it).
+    qs = reinject.derive_queries(orig, hits, {"arxiv"})
+    assert _desc(qs[0]) == "arxiv:2301.03019"
+    assert qs[0].identity_only
+    assert '"Paper one page"' not in [_desc(q) for q in qs]
 
 
 # --- engine: (papers, error) consumers under the tuple contract ------------

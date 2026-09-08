@@ -19,12 +19,6 @@ from qatlas_search.models import Paper, SearchQuery
 _ARXIV_API = "http://export.arxiv.org/api/query"
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _ARXIV_ID_RE = re.compile(r"arxiv\.org/abs/([^v]+)(v\d+)?", re.IGNORECASE)
-# Round-2 reinject id fetch: "arxiv:<id>" (modern 2301.03019[.vN] or legacy
-# quant-ph/0606001) — exact retrieval via the Atom API's id_list, no search.
-_ARXIV_LOOKUP_RE = re.compile(
-    r"^arxiv:([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?|[A-Za-z\-\.]+/[0-9]{7})$",
-    re.IGNORECASE,
-)
 
 
 class ArxivBackend(Backend):
@@ -32,6 +26,7 @@ class ArxivBackend(Backend):
     label = "arXiv"
     requires_key = False
     cost_tier = COST_FAST
+    supports_identity = True
 
     def _build_query(self, query: SearchQuery) -> str:
         # Quoted phrases become exact field matches; bare tokens AND together.
@@ -61,26 +56,34 @@ class ArxivBackend(Backend):
 
     def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         try:
-            m = _ARXIV_LOOKUP_RE.match(query.text.strip())
-            if m:
-                # Exact id fetch (reinject round 2): id_list returns exactly
-                # this paper in the same Atom shape the parser already knows.
+            if query.identity_only:
+                if not query.arxiv_id:
+                    # DOI-only identity: the arXiv API has no DOI lookup —
+                    # skip without a call, not as a failure.
+                    return [], None
+                # Identity lookup (round-1 user queries and round-2 reinject
+                # derived queries alike): id_list takes the identifier itself
+                # (old style "quant-ph/9508027" included); sortBy/sortOrder
+                # are search_query-only parameters.
                 resp = self._get(
                     settings,
                     _ARXIV_API,
-                    params={"id_list": m.group(1), "max_results": 1},
-                )
-            else:
-                resp = self._get(
-                    settings,
-                    self._search_url(query),
                     params={
-                        "start": 0,
+                        "id_list": query.arxiv_id,
                         "max_results": query.max_results,
-                        "sortBy": "relevance",
-                        "sortOrder": "descending",
                     },
                 )
+                return self._parse(resp.text), None
+            resp = self._get(
+                settings,
+                self._search_url(query),
+                params={
+                    "start": 0,
+                    "max_results": query.max_results,
+                    "sortBy": "relevance",
+                    "sortOrder": "descending",
+                },
+            )
             return self._parse(resp.text), None
         except Exception as exc:  # noqa: BLE001 - resilience by contract
             return [], f"{type(exc).__name__}: {exc}"

@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) during pre-1.0 development.
 
+## v0.4.0 (2026-09-07)
+
+### Feat
+
+- **身份感知查询**：`/v1/search` 接受可选 `arxiv_id` / `doi` / `title`（qatlasd 自 v0.30.0 起透传）。query 为空而身份在场时走精确查询而非空搜索 fan-out——arXiv backend 用 `id_list`（老式 ID 如 `quant-ph/9508027` 原样可用），OpenAlex 用 `filter=doi:`，Semantic Scholar 用 `paper/arXiv:<id>` / `paper/DOI:<doi>` 单对象端点（两者都有取 DOI）。Backend 新增 `supports_identity` 能力位，不支持身份的后端在 identity-only 查询下静默跳过（不发 HTTP、不记 error）。
+- **空请求守卫**：query / title / arxiv_id / doi 全空返回 400（此前空 query 会 fan-out 出 `search_query=all:` 等 400 噪音）。pydantic 继续忽略未知字段，新旧 qatlasd 双向兼容（升级顺序：先本服务后 qatlasd）。
+
 ## v0.3.0 (2026-09-06)
 
 ### Refactor

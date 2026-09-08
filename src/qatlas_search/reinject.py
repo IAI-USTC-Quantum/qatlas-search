@@ -41,7 +41,7 @@ from typing import Mapping, Optional
 
 from qatlas_search.backends.base import Backend
 from qatlas_search.config import Settings
-from qatlas_search.models import Paper, SearchQuery
+from qatlas_search.models import Paper, SearchQuery, normalize_doi
 
 #: Kill-switch for the whole stage (repo convention: code constants, not
 #: YAML). While True, a selection that MIXES web and scholarly engines
@@ -91,40 +91,41 @@ def _clean_doi(doi: str) -> str:
     return doi.rstrip(".,);")
 
 
-def _ids_from_url(url: Optional[str]) -> list[str]:
-    """Identifier query-texts (``arxiv:<id>`` / ``doi:<doi>``) carried by a
-    web hit's url, if any. Empty for everything else (NL channel feeds)."""
+def _ids_from_url(url: Optional[str]) -> list[tuple[str, str]]:
+    """Paper identifiers carried by a web hit's url, as ``(kind, value)``
+    pairs (``("arxiv", "2301.03019")`` / ``("doi", "10.1038/...")``).
+    Empty for everything else (NL channel feeds)."""
     if not url:
         return []
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     m = _ARXIV_URL_RE.search(url)
     if m:
-        out.append(f"arxiv:{_ARXIV_VERSION_RE.sub('', m.group(1))}")
+        out.append(("arxiv", _ARXIV_VERSION_RE.sub("", m.group(1))))
     m = _DOI_URL_RE.search(url)
     if m:
-        out.append(f"doi:{_clean_doi(m.group(1))}")
+        out.append(("doi", normalize_doi(_clean_doi(m.group(1)))))
     else:
         m = _NATURE_URL_RE.search(url)
         if m:
             suffix = m.group(1)
             if suffix.lower().endswith(".pdf"):
                 suffix = suffix[: -len(".pdf")]
-            out.append(f"doi:10.1038/{suffix.rstrip('.,);')}")
+            out.append(("doi", normalize_doi(f"10.1038/{suffix.rstrip('.,);')}")))
         else:
             m = _SPRINGER_URL_RE.search(url)
             if m:
-                out.append(f"doi:{_clean_doi(m.group(1))}")
+                out.append(("doi", normalize_doi(_clean_doi(m.group(1)))))
     return out
 
 
-def _id_owner(text: str) -> Optional[str]:
-    """The backend name that can execute an id query; None for text queries."""
-    low = text.lower()
-    if low.startswith("arxiv:"):
-        return "arxiv"
-    if low.startswith("doi:"):
-        return "openalex"
-    return None
+#: Which identity kinds each supports_identity backend can resolve (v0.4.0).
+#: Keeps derived id queries from burning round-2 slots on selected targets
+#: that would only skip them ("can't help" is not a failure, but it wastes
+#: the query).
+_IDENTITY_KINDS: dict[str, set[str]] = {
+    "arxiv": {"arxiv", "semantic_scholar"},
+    "doi": {"openalex", "semantic_scholar"},
+}
 
 
 def derive_queries(
@@ -145,22 +146,29 @@ def derive_queries(
 
     consumed: set[int] = set()
     for idx, hit in enumerate(hits):
-        ids = [t for t in _ids_from_url(hit.url) if _id_owner(t) in target_names]
+        ids = [
+            (kind, value)
+            for kind, value in _ids_from_url(hit.url)
+            if _IDENTITY_KINDS[kind] & target_names
+        ]
         if ids:
             # This hit points at a paper its targets can fetch exactly, so
             # its title must not also spend an NL slot re-finding it — even
             # when the id itself is a dup. When every id was filtered out
-            # (owner unselected) the hit is NOT consumed: its title is now
-            # the only channel left to that paper.
+            # (no selected target resolves that kind) the hit is NOT
+            # consumed: its title is now the only channel left to it.
             consumed.add(idx)
-        for text in ids:
+        for kind, value in ids:
             if len(derived) >= _MAX_DERIVED_QUERIES:
                 return derived
-            key = text.lower()
+            key = f"{kind}:{value}".lower()
             if key in seen:
                 continue
             seen.add(key)
-            derived.append(SearchQuery.parse(text, max_results=_DERIVED_MAX_RESULTS))
+            kwargs = {"arxiv_id": value} if kind == "arxiv" else {"doi": value}
+            derived.append(
+                SearchQuery.parse("", max_results=_DERIVED_MAX_RESULTS, **kwargs)
+            )
 
     for idx, hit in enumerate(hits):
         if len(derived) >= _MAX_DERIVED_QUERIES:
@@ -216,14 +224,15 @@ def expand(
     if not derived:
         return [], {}, None
 
-    # Route: id lookups go to their one owning backend (derive already
-    # dropped ids whose owner is not among the targets), text queries to all.
+    # Route: identity queries go to the targets that resolve their kind
+    # (derive already dropped ids no target can serve), text queries to all.
     plan: dict[str, list[SearchQuery]] = {b.name: [] for b in targets}
     for q in derived:
-        owner = _id_owner(q.text)
-        if owner is not None:
-            if owner in plan:
-                plan[owner].append(q)
+        kind = ("doi" if q.doi else "arxiv") if q.identity_only else None
+        if kind is not None:
+            for b in targets:
+                if b.name in _IDENTITY_KINDS[kind]:
+                    plan[b.name].append(q)
         else:
             for b in targets:
                 plan[b.name].append(q)

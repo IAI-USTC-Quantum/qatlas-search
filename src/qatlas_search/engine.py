@@ -101,18 +101,27 @@ def _fan_out(
     failure arrives as its error string in the same return value as its
     papers, so attribution is correct by construction even when concurrent
     requests share the registry's backend singletons.
+
+    An identity-only query (empty text + arXiv id / DOI) fans out to the
+    backends that declare ``supports_identity`` only; the rest are skipped
+    without a call — an empty search string would be a guaranteed per-backend
+    400, which is "can't help" rather than "failed", so they stay [] with no
+    error recorded.
     """
+    run = backends
+    if query.identity_only:
+        run = [b for b in backends if b.supports_identity]
     found: dict[str, list[Paper]] = {b.name: [] for b in backends}
     errors: dict[str, str] = {}
     weights: Optional[ScoringWeights] = None
     intent_reason: Optional[str] = None
 
-    workers = len(backends) + (1 if weights_provider else 0)
+    workers = len(run) + (1 if weights_provider else 0)
     if workers:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {
                 pool.submit(b.search, query, _settings_for(b, settings, api_keys)): b
-                for b in backends
+                for b in run
             }
             intent_future = pool.submit(weights_provider) if weights_provider else None
             for fut in as_completed(list(futures)):

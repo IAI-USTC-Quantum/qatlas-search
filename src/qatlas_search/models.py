@@ -21,6 +21,32 @@ _MIN_TOKEN = 2
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
 
+# Prefixes a DOI may arrive dressed in ("https://doi.org/10.1/x", "doi:10.1/x").
+_DOI_PREFIXES = (
+    "https://doi.org/",
+    "http://doi.org/",
+    "https://dx.doi.org/",
+    "http://dx.doi.org/",
+    "doi:",
+)
+
+
+def normalize_doi(doi: str) -> str:
+    """Strip any common DOI URL/URN prefix and lowercase.
+
+    DOIs are case-insensitive; OpenAlex / Semantic Scholar key their DOI
+    lookups by the bare lowercase form, so every identity-aware backend
+    normalizes through here before building its request.
+    """
+    d = doi.strip()
+    low = d.lower()
+    for prefix in _DOI_PREFIXES:
+        if low.startswith(prefix):
+            d = d[len(prefix) :].strip()
+            break
+    return d.lower()
+
+
 def normalize_title(title: str) -> str:
     """Lowercase, collapse to alphanumeric tokens — a weak dedup signal only.
 
@@ -83,16 +109,42 @@ class SearchQuery(BaseModel):
     ``required_phrases`` are quoted spans pulled out of the raw query (e.g.
     ``"surface code"``); the ranker boosts records that contain them verbatim,
     which is the whole point of *academic* (lexical) search over vector search.
+
+    ``arxiv_id`` / ``doi`` carry a *paper identity* (qatlasd forwards them
+    when a search entry has an id but no text). An empty ``text`` plus an
+    identity makes the query ``identity_only``: the engine restricts the
+    fan-out to backends that can resolve a paper by identifier, and each of
+    those switches to its identifier endpoint. With a non-empty ``text`` the
+    identity fields are inert — plain lexical search, exactly as before.
     """
 
     text: str
     max_results: int = 10
     required_phrases: list[str] = Field(default_factory=list)
+    arxiv_id: Optional[str] = None
+    doi: Optional[str] = None
 
     @classmethod
-    def parse(cls, raw: str, max_results: int = 10) -> "SearchQuery":
+    def parse(
+        cls,
+        raw: str,
+        max_results: int = 10,
+        arxiv_id: Optional[str] = None,
+        doi: Optional[str] = None,
+    ) -> "SearchQuery":
         phrases = re.findall(r'"([^"]+)"', raw)
-        return cls(text=raw.strip(), max_results=max_results, required_phrases=phrases)
+        return cls(
+            text=raw.strip(),
+            max_results=max_results,
+            required_phrases=phrases,
+            arxiv_id=(arxiv_id or "").strip() or None,
+            doi=(doi or "").strip() or None,
+        )
+
+    @property
+    def identity_only(self) -> bool:
+        """True when there is no text but a paper identity to resolve."""
+        return not self.text.strip() and bool(self.arxiv_id or self.doi)
 
     def tokens(self) -> list[str]:
         """Lowercased query tokens (quotes stripped) of useful length."""

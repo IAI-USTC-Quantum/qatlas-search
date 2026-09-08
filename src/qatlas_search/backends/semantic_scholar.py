@@ -9,11 +9,15 @@ rate-limited (frequent HTTP 429); we surface that as the returned error and retu
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from qatlas_search.backends.base import COST_MEDIUM, Backend
 from qatlas_search.config import Settings
-from qatlas_search.models import Paper, SearchQuery
+from qatlas_search.models import Paper, SearchQuery, normalize_doi
 
-_S2_SEARCH = "https://api.semanticscholar.org/graph/v1/paper/search"
+_S2_BASE = "https://api.semanticscholar.org/graph/v1"
+_S2_SEARCH = f"{_S2_BASE}/paper/search"
+_S2_PAPER = f"{_S2_BASE}/paper"
 _FIELDS = "title,abstract,year,citationCount,externalIds,authors,venue,url"
 
 
@@ -25,18 +29,38 @@ class SemanticScholarBackend(Backend):
     requires_key = False
     key_setting = "semantic_scholar_api_key"
     cost_tier = COST_MEDIUM
+    supports_identity = True
 
     def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
-        params = {
-            "query": query.text,
-            "limit": query.max_results,
-            "fields": _FIELDS,
-        }
         headers = {}
         if settings.semantic_scholar_api_key:
             headers["x-api-key"] = settings.semantic_scholar_api_key
         try:
-            resp = self._get(settings, _S2_SEARCH, params=params, headers=headers)
+            if query.identity_only:
+                # Identifier lookup: DOI is the stronger identity when the
+                # query carries both (same priority as Paper.identity_key).
+                if query.doi:
+                    ident = "DOI:" + normalize_doi(query.doi)
+                else:
+                    ident = "arXiv:" + (query.arxiv_id or "")
+                resp = self._get(
+                    settings,
+                    f"{_S2_PAPER}/{quote(ident, safe=':')}",
+                    params={"fields": _FIELDS},
+                    headers=headers,
+                )
+                paper = self._parse_one(resp.json())
+                return ([paper] if paper else []), None
+            resp = self._get(
+                settings,
+                _S2_SEARCH,
+                params={
+                    "query": query.text,
+                    "limit": query.max_results,
+                    "fields": _FIELDS,
+                },
+                headers=headers,
+            )
             return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
             return [], f"{type(exc).__name__}: {exc}"
@@ -44,26 +68,30 @@ class SemanticScholarBackend(Backend):
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []
         for i, p in enumerate(data.get("data", []) or []):
-            title = p.get("title")
-            if not title:
-                continue
-            ext = p.get("externalIds") or {}
-            doi = ext.get("DOI")
-            arxiv_id = ext.get("ArXiv")
-            authors = [a.get("name", "") for a in (p.get("authors") or [])]
-            out.append(
-                Paper(
-                    title=title,
-                    authors=[a for a in authors if a],
-                    year=p.get("year"),
-                    abstract=p.get("abstract"),
-                    venue=p.get("venue") or None,
-                    citations=p.get("citationCount"),
-                    url=p.get("url"),
-                    doi=doi,
-                    arxiv_id=arxiv_id,
-                    source=self.name,
-                    raw_rank=i + 1,
-                )
-            )
+            hit = self._parse_one(p, rank=i + 1)
+            if hit:
+                out.append(hit)
         return out
+
+    def _parse_one(self, p: dict, rank: int | None = None) -> Paper | None:
+        """One S2 paper record (a /search item or a /paper/{id} response)."""
+        title = p.get("title")
+        if not title:
+            return None
+        ext = p.get("externalIds") or {}
+        doi = ext.get("DOI")
+        arxiv_id = ext.get("ArXiv")
+        authors = [a.get("name", "") for a in (p.get("authors") or [])]
+        return Paper(
+            title=title,
+            authors=[a for a in authors if a],
+            year=p.get("year"),
+            abstract=p.get("abstract"),
+            venue=p.get("venue") or None,
+            citations=p.get("citationCount"),
+            url=p.get("url"),
+            doi=doi,
+            arxiv_id=arxiv_id,
+            source=self.name,
+            raw_rank=rank,
+        )
