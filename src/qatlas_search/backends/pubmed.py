@@ -54,8 +54,7 @@ class PubmedBackend(Backend):
             params["api_key"] = settings.pubmed_api_key
         return params
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         try:
             resp = self._get(
                 settings,
@@ -71,7 +70,7 @@ class PubmedBackend(Backend):
             )
             ids = (resp.json().get("esearchresult") or {}).get("idlist") or []
             if not ids:
-                return []
+                return [], None
             resp = self._get(
                 settings,
                 f"{_EUTILS}/efetch.fcgi",
@@ -86,10 +85,9 @@ class PubmedBackend(Backend):
             # efetch answers in id-batch order; restore esearch relevance.
             order = {pmid: i for i, pmid in enumerate(ids)}
             pairs.sort(key=lambda kv: order.get(kv[0], len(order)))
-            return [p for _, p in pairs]
+            return [p for _, p in pairs], None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, xml_text: str) -> list[tuple[str, Paper]]:
         """Parse a PubmedArticleSet; returns (pmid, Paper) pairs so the

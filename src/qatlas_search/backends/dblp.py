@@ -22,15 +22,13 @@ class DblpBackend(Backend):
     requires_key = False
     cost_tier = COST_FAST
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         params = {"q": query.text, "format": "json", "h": query.max_results, "f": 0}
         try:
             resp = self._get(settings, _DBLP_SEARCH, params=params)
-            return self._parse(resp.json())
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []

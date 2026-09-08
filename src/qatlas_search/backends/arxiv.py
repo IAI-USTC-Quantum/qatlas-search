@@ -19,6 +19,12 @@ from qatlas_search.models import Paper, SearchQuery
 _ARXIV_API = "http://export.arxiv.org/api/query"
 _ATOM = "{http://www.w3.org/2005/Atom}"
 _ARXIV_ID_RE = re.compile(r"arxiv\.org/abs/([^v]+)(v\d+)?", re.IGNORECASE)
+# Round-2 reinject id fetch: "arxiv:<id>" (modern 2301.03019[.vN] or legacy
+# quant-ph/0606001) — exact retrieval via the Atom API's id_list, no search.
+_ARXIV_LOOKUP_RE = re.compile(
+    r"^arxiv:([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?|[A-Za-z\-\.]+/[0-9]{7})$",
+    re.IGNORECASE,
+)
 
 
 class ArxivBackend(Backend):
@@ -53,23 +59,31 @@ class ArxivBackend(Backend):
         """
         return f"{_ARXIV_API}?search_query={quote(self._build_query(query), safe=':+')}"
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         try:
-            resp = self._get(
-                settings,
-                self._search_url(query),
-                params={
-                    "start": 0,
-                    "max_results": query.max_results,
-                    "sortBy": "relevance",
-                    "sortOrder": "descending",
-                },
-            )
-            return self._parse(resp.text)
+            m = _ARXIV_LOOKUP_RE.match(query.text.strip())
+            if m:
+                # Exact id fetch (reinject round 2): id_list returns exactly
+                # this paper in the same Atom shape the parser already knows.
+                resp = self._get(
+                    settings,
+                    _ARXIV_API,
+                    params={"id_list": m.group(1), "max_results": 1},
+                )
+            else:
+                resp = self._get(
+                    settings,
+                    self._search_url(query),
+                    params={
+                        "start": 0,
+                        "max_results": query.max_results,
+                        "sortBy": "relevance",
+                        "sortOrder": "descending",
+                    },
+                )
+            return self._parse(resp.text), None
         except Exception as exc:  # noqa: BLE001 - resilience by contract
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, xml_text: str) -> list[Paper]:
         root = ET.fromstring(xml_text)

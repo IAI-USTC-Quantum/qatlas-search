@@ -2,8 +2,8 @@
 
 S2's relevance search is strong for term matching and reports ``citationCount``
 plus cross-source ids (DOI, arXiv). Without a key the public endpoint is heavily
-rate-limited (frequent HTTP 429); we surface that as ``last_error`` and return
-``[]`` rather than blocking the other backends. Set
+rate-limited (frequent HTTP 429); we surface that as the returned error and return
+``([], reason)`` rather than blocking the other backends. Set
 ``search.semantic_scholar_api_key`` in the qatlas config for reliable use.
 """
 
@@ -26,8 +26,7 @@ class SemanticScholarBackend(Backend):
     key_setting = "semantic_scholar_api_key"
     cost_tier = COST_MEDIUM
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         params = {
             "query": query.text,
             "limit": query.max_results,
@@ -38,10 +37,9 @@ class SemanticScholarBackend(Backend):
             headers["x-api-key"] = settings.semantic_scholar_api_key
         try:
             resp = self._get(settings, _S2_SEARCH, params=params, headers=headers)
-            return self._parse(resp.json())
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []

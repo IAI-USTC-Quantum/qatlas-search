@@ -93,9 +93,10 @@ def test_core_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = b.search(
+    papers, err = b.search(
         SearchQuery.parse("quantum", max_results=5), Settings(core_api_key="core-key")
     )
+    assert err is None
     assert papers and papers[0].source == "core"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://api.core.ac.uk/v3/search/works"
@@ -173,9 +174,10 @@ def test_ads_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = b.search(
+    papers, err = b.search(
         SearchQuery.parse("quantum", max_results=5), Settings(ads_api_key="ads-key")
     )
+    assert err is None
     assert papers and papers[0].source == "ads"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://api.adsabs.harvard.edu/v1/search/query"
@@ -260,10 +262,11 @@ def test_springer_unavailable_without_key_and_request_shape(monkeypatch) -> None
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = b.search(
+    papers, err = b.search(
         SearchQuery.parse("quantum", max_results=5),
         Settings(springer_api_key="springer-key"),
     )
+    assert err is None
     assert papers and papers[0].source == "springer"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://api.springernature.com/metadata/json"
@@ -344,9 +347,10 @@ def test_ieee_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = b.search(
+    papers, err = b.search(
         SearchQuery.parse("quantum", max_results=5), Settings(ieee_api_key="ieee-key")
     )
+    assert err is None
     assert papers and papers[0].source == "ieee"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://ieeexploreapi.ieee.org/api/v1/search/articles"
@@ -442,10 +446,11 @@ def test_scopus_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = b.search(
+    papers, err = b.search(
         SearchQuery.parse("quantum", max_results=5),
         Settings(scopus_api_key="scopus-key"),
     )
+    assert err is None
     assert papers and papers[0].source == "scopus"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://api.elsevier.com/content/search/scopus"

@@ -1,11 +1,14 @@
 """Backend abstraction: each academic source is one search *tool*.
 
 A backend is a small object with metadata (name, whether it needs a key, a
-coarse cost/latency tier) plus a single ``search(query, settings) -> list[Paper]``
-method. Backends MUST be resilient: any network/parse failure returns ``[]`` (and
-records the error) rather than raising, so one source 429-ing never sinks the
-whole multi-tool search. This is what lets the CLI run them concurrently and
-report partial results.
+coarse cost/latency tier) plus a single ``search(query, settings) ->
+(papers, error)`` method. Backends MUST be resilient: any network/parse
+failure returns ``([], reason)`` rather than raising, so one source
+429-ing never sinks the whole multi-tool search. The error rides the
+return value — never instance state — so attribution stays correct even
+when concurrent requests share the registry's backend singletons: every
+caller owns its own result. This is what lets the CLI run them
+concurrently and report partial results.
 """
 
 from __future__ import annotations
@@ -42,8 +45,9 @@ def request_with_retry(method: str, url: str, *, settings: Settings, **kwargs) -
     ``_MAX_ATTEMPTS`` (exponential backoff, honoring a numeric ``Retry-After``
     on 429, capped so a single slow source can't stall the whole search). The
     last error / ``HTTPError`` is raised when attempts are exhausted, so a
-    backend's existing ``try/except`` still records it as ``last_error`` — i.e.
-    retries make the path more robust without changing the failure contract.
+    backend's existing ``try/except`` still returns it as the error half of
+    its result tuple — i.e. retries make the path more robust without
+    changing the failure contract.
     """
     timeout = kwargs.pop("timeout", settings.request_timeout)
     for attempt in range(1, _MAX_ATTEMPTS + 1):
@@ -89,9 +93,6 @@ class Backend(ABC):
     key_setting: str | None = None
     cost_tier: str = COST_FAST
 
-    #: populated by search() when a call fails, surfaced by the CLI in -v mode.
-    last_error: str | None = None
-
     def available(self, settings: Settings) -> bool:
         """True when this backend can run with the current config."""
         if not self.requires_key:
@@ -99,7 +100,9 @@ class Backend(ABC):
         return bool(self.key_setting and getattr(settings, self.key_setting, None))
 
     @abstractmethod
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]: ...
+    def search(
+        self, query: SearchQuery, settings: Settings
+    ) -> tuple[list[Paper], str | None]: ...
 
     # -- shared HTTP helpers -------------------------------------------------
     def _get(self, settings: Settings, url: str, **kwargs) -> requests.Response:

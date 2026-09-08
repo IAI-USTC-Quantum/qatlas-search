@@ -70,7 +70,7 @@ class ScoringWeights(BaseModel):
 
 
 # Cross-source agreement bonus for a paper found by every registered backend.
-_AGREEMENT_MAX = 0.15 * math.log1p(5)  # 6 backends in the registry
+_AGREEMENT_MAX = 0.15 * math.log1p(5)  #5待改为22，会随backend增多而增大，怕越界，目前先不改
 
 
 def _calibration_denominator(weights: ScoringWeights) -> float:

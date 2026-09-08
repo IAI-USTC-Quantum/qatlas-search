@@ -24,8 +24,7 @@ class SpringerBackend(Backend):
     key_setting = "springer_api_key"
     cost_tier = COST_MEDIUM
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         try:
             resp = self._get(
                 settings,
@@ -37,10 +36,9 @@ class SpringerBackend(Backend):
                     "s": 1,
                 },
             )
-            return self._parse(resp.json())
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         records = [

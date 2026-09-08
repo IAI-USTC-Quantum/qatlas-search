@@ -211,6 +211,10 @@ def test_catalog_search_calls_papers_list_endpoint(monkeypatch) -> None:
     captured: dict = {}
 
     class _Resp:
+        # status_code is required: request_with_retry inspects it on every
+        # non-final attempt even when the response is otherwise a stub.
+        status_code = 200
+
         def raise_for_status(self) -> None:
             pass
 
@@ -226,7 +230,8 @@ def test_catalog_search_calls_papers_list_endpoint(monkeypatch) -> None:
 
     monkeypatch.setattr(base.requests, "request", fake_request)
     s = Settings(server_url="http://server/", token="tok")
-    papers = CatalogBackend().search(SearchQuery.parse("surface code", max_results=5), s)
+    papers, err = CatalogBackend().search(SearchQuery.parse("surface code", max_results=5), s)
+    assert err is None
     assert papers == []
     assert captured["method"] == "GET"
     assert captured["url"] == "http://server/api/papers"
@@ -234,7 +239,7 @@ def test_catalog_search_calls_papers_list_endpoint(monkeypatch) -> None:
     assert captured["headers"]["Authorization"] == "Bearer tok"
 
 
-def test_catalog_search_failure_sets_last_error(monkeypatch) -> None:
+def test_catalog_search_failure_returns_error(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     def boom(method, url, **kwargs):
@@ -243,20 +248,23 @@ def test_catalog_search_failure_sets_last_error(monkeypatch) -> None:
     monkeypatch.setattr(base.requests, "request", boom)
     b = CatalogBackend()
     s = Settings(server_url="http://server", token="tok", request_timeout=0.01)
-    assert b.search(SearchQuery.parse("x"), s) == []
-    assert b.last_error and "down" in b.last_error
+    papers, err = b.search(SearchQuery.parse("x"), s)
+    assert papers == []
+    assert err and "down" in err
 
 
 # --- opt-in live calls (excluded by default) -------------------------------
 @pytest.mark.network
 def test_arxiv_live() -> None:
-    papers = ArxivBackend().search(SearchQuery.parse("surface code", max_results=3), Settings())
+    papers, err = ArxivBackend().search(SearchQuery.parse("surface code", max_results=3), Settings())
+    assert err is None
     assert papers and papers[0].title
 
 
 @pytest.mark.network
 def test_openalex_live() -> None:
-    papers = OpenAlexBackend().search(
+    papers, err = OpenAlexBackend().search(
         SearchQuery.parse("quantum error correction", max_results=3), Settings()
     )
+    assert err is None
     assert papers and any(p.citations is not None for p in papers)

@@ -125,7 +125,8 @@ def test_dblp_request_shape(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = DblpBackend().search(SearchQuery.parse("quantum", max_results=7), Settings())
+    papers, err = DblpBackend().search(SearchQuery.parse("quantum", max_results=7), Settings())
+    assert err is None
     assert papers and papers[0].source == "dblp"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://dblp.org/search/publ/api"
@@ -221,9 +222,10 @@ def test_doaj_request_shape_percent_encodes_path(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = DoajBackend().search(
+    papers, err = DoajBackend().search(
         SearchQuery.parse("quantum & error correction", max_results=5), Settings()
     )
+    assert err is None
     assert papers and papers[0].source == "doaj"
     assert captured["method"] == "GET"
     # the whole query term rides in the path, percent-encoded with nothing safe
@@ -335,7 +337,8 @@ def test_openaire_request_shape(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = OpenAireBackend().search(SearchQuery.parse("qubits", max_results=4), Settings())
+    papers, err = OpenAireBackend().search(SearchQuery.parse("qubits", max_results=4), Settings())
+    assert err is None
     assert papers and papers[0].source == "openaire"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://api.openaire.eu/search/publications"

@@ -114,7 +114,8 @@ def test_pubmed_parse_and_relevance_order(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = PubmedBackend().search(SearchQuery.parse("neurons", max_results=2), Settings())
+    papers, err = PubmedBackend().search(SearchQuery.parse("neurons", max_results=2), Settings())
+    assert err is None
     # efetch answers in id order (1, 2); esearch's relevance order is 2, 1.
     assert [p.title for p in papers] == ["Second paper", "First paper"]
     first, second = papers[1], papers[0]
@@ -136,6 +137,10 @@ def test_pubmed_key_raises_request_shape(monkeypatch) -> None:
     captured: dict = {}
 
     class _Resp:
+        # status_code is required: request_with_retry inspects it on every
+        # non-final attempt even when the response is otherwise a stub.
+        status_code = 200
+
         def raise_for_status(self) -> None:
             pass
 
@@ -149,10 +154,11 @@ def test_pubmed_key_raises_request_shape(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = PubmedBackend().search(
+    papers, err = PubmedBackend().search(
         SearchQuery.parse("q"),
         Settings(pubmed_api_key="ncbi-key", crossref_email="a@b.c"),
     )
+    assert err is None
     assert papers == []
     assert captured["api_key"] == "ncbi-key"
     assert captured["tool"] == "qatlas-search"
@@ -208,7 +214,8 @@ def test_tavily_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", fake_request)
-    papers = b.search(SearchQuery.parse("quantum"), Settings(tavily_api_key="tvly-x"))
+    papers, err = b.search(SearchQuery.parse("quantum"), Settings(tavily_api_key="tvly-x"))
+    assert err is None
     assert papers and papers[0].source == "tavily"
     assert captured["method"] == "POST"
     assert captured["url"] == "https://api.tavily.com/search"
@@ -243,7 +250,7 @@ def test_run_multi_applies_request_keys(monkeypatch) -> None:
 
         def search(self, query, settings):
             seen["key"] = settings.tavily_api_key
-            return []
+            return [], None
 
     def boom(method, url, **kwargs):
         raise AssertionError("must not be called")

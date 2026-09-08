@@ -19,7 +19,7 @@ the service's own relevance ``score`` becomes ``raw_score``).
 ``rag:`` section of the YAML config); unless ``rag_enabled`` is set *and* both
 URL and token are configured, ``available()`` is False and the backend is
 never selected. Any failure (unreachable, timeout, non-2xx) degrades
-gracefully to zero results with ``last_error`` set — never an exception.
+gracefully to ``([], reason)`` — never an exception.
 """
 
 from __future__ import annotations
@@ -38,12 +38,11 @@ class RagBackend(Backend):
     def available(self, settings: Settings) -> bool:
         return bool(settings.rag_enabled and settings.rag_url and settings.rag_token)
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         base = (settings.rag_url or "").rstrip("/")
         token = settings.rag_token
         if not (settings.rag_enabled and base and token):
-            return []
+            return [], None
         try:
             resp = request_with_retry(
                 "POST",
@@ -55,9 +54,8 @@ class RagBackend(Backend):
             )
             data = resp.json()
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"server: {type(exc).__name__}: {exc}"
-            return []
-        return self._parse(data)
+            return [], f"server: {type(exc).__name__}: {exc}"
+        return self._parse(data), None
 
     @staticmethod
     def _to_paper(item: dict, rank: int) -> Paper | None:

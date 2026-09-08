@@ -8,11 +8,18 @@ can score against it.
 
 from __future__ import annotations
 
+import re
+
 from qatlas_search.backends.base import COST_MEDIUM, Backend
 from qatlas_search.config import Settings
 from qatlas_search.models import Paper, SearchQuery
 
 _OPENALEX_WORKS = "https://api.openalex.org/works"
+# Round-2 reinject id fetch: "doi:<doi>" — exact retrieval via the
+# single-work works/doi:<doi> endpoint instead of a relevance search.
+# The tail excludes URL-reserved chars (#? would truncate the request
+# path) ; trailing sentence punctuation is stripped in search().
+_DOI_LOOKUP_RE = re.compile(r"^doi:(10\.\d{4,9}/[^\s?#]+)$", re.IGNORECASE)
 
 
 def _reconstruct_abstract(inverted: dict | None) -> str | None:
@@ -39,25 +46,43 @@ class OpenAlexBackend(Backend):
     key_setting = "openalex_api_key"
     cost_tier = COST_MEDIUM
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
-        params = {
-            "search": query.text,
-            "per_page": query.max_results,
-            # Relevance first; citations enter via the ranker so the lexical
-            # signal isn't drowned out by a single mega-cited survey.
-            "sort": "relevance_score:desc",
-        }
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
+        # Polite-pool / account-key extras ride on both request shapes.
+        optional: dict = {}
         if settings.openalex_email:
-            params["mailto"] = settings.openalex_email
+            optional["mailto"] = settings.openalex_email
         if settings.openalex_api_key:
-            params["api_key"] = settings.openalex_api_key
+            optional["api_key"] = settings.openalex_api_key
         try:
-            resp = self._get(settings, _OPENALEX_WORKS, params=params)
-            return self._parse(resp.json())
+            m = _DOI_LOOKUP_RE.match(query.text.strip())
+            if m:
+                # Exact work fetch (reinject round 2): the single-work
+                # response is one entry of the search "results" shape, so
+                # the existing parser handles it via a one-element wrap.
+                # Typed trailing punctuation ("doi:10.x/yyy.") would 404.
+                doi = m.group(1).rstrip(".,);")
+                resp = self._get(
+                    settings,
+                    f"{_OPENALEX_WORKS}/doi:{doi}",
+                    params=optional,
+                )
+                return self._parse({"results": [resp.json()]}), None
+            resp = self._get(
+                settings,
+                _OPENALEX_WORKS,
+                params={
+                    "search": query.text,
+                    "per_page": query.max_results,
+                    # Relevance first; citations enter via the ranker so the
+                    # lexical signal isn't drowned out by a single mega-cited
+                    # survey.
+                    "sort": "relevance_score:desc",
+                    **optional,
+                },
+            )
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []
