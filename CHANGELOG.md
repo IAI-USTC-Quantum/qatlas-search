@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) during pre-1.0 development.
 
+## v0.6.0 (2026-09-08)
+
+### Feat
+
+- **有界规则化 survey 检索**（`POST /v1/survey-search`，qatlas-search#1）：接受 `goal`、可选 `queries`（≤6）、`rules`（`authors` / `venues` / `year_from` / `year_to` / `min_citations` / `sort`）、`sources`、`max_results`、`agentic`。规则是对有界取回集合的硬过滤——缺失元数据不满足过滤条件；`agentic` 下配置的 LLM 只做查询扩展与有界打分权重建议，不能放宽显式规则或虚构论文。响应回传生效 plan、逐查询计数/错误、真实 LLM token 用量与 `coverage.filter_mode="post_filter_bounded", exhaustive=false`，空结果不再被呈现为穷尽式作者检索。`api_keys` 仅可信 qatlasd 网关注入，plan 不回显凭据。
+- **Semantic Scholar 请求节流**：`api.semanticscholar.org` 的请求发起（含重试）按 key 维度在单进程内至少间隔 1 秒（`RequestSlots`，进程级、跨线程共享；身份查询与关键词搜索共用同一闸门，key 以 sha256 指纹入槽不外泄）。多副本部署需共享限流或粘性路由，README 已注明。
+
 ## v0.5.0 (2026-09-08)
 
 ### Feat
