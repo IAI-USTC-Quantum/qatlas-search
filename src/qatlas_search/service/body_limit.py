@@ -1,4 +1,4 @@
-"""Bound search bodies before FastAPI/JSON validation, including chunked input.
+"""Bound search and survey bodies before JSON validation, including chunked input.
 
 A Content-Length check alone does not bound streams. Buffer at most the limit
 and replay a single message downstream; do not let an oversized body enter the
@@ -12,6 +12,9 @@ from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from qatlas_search.scorers.schema import MAX_JSON_DEPTH, MAX_REQUEST_BYTES
+
+# Keep both retrieval entry points under the same pre-parse safety envelope.
+PROTECTED_SEARCH_PATHS = frozenset({"/v1/search", "/v1/survey-search"})
 
 
 def _json_nesting_exceeded(body: bytearray) -> bool:
@@ -62,7 +65,7 @@ class SearchBodyLimitMiddleware:
         if (
             scope["type"] != "http"
             or scope.get("method") != "POST"
-            or path.rstrip("/") != "/v1/search"
+            or path.rstrip("/") not in PROTECTED_SEARCH_PATHS
         ):
             await self.app(scope, receive, send)
             return

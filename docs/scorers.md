@@ -209,6 +209,10 @@ CLI/HTTP结果一致性、短路/缺失、程序与请求预算、解释、身�
 
 ## 9. 接入边界
 
+远程 v0.6.0 的 `/v1/survey-search` 已与本功能共存，但它不是 scorer 入口。该端点显式拒绝
+顶层 ranking/scorer/explain（含null/false），不自动执行或生成评分程序。它与 `/v1/search`
+共享请求体及预鉴权保护，其他规划/过滤/输出仍是独立协议，详见 [Survey 整合指南](survey-search.md)。
+
 - 本版只验证微服务HTTP（进程内TestClient）与CLI direct；没有启动服务或验证真实第三方API。
 - qatlasd/前端尚未在本次修改中对接；发布到该链路前需检查请求透传、新ranking.source、自定义负分/大于1的分数和解释字段。
 - default_tools、服务令牌配置与部署网络假设不变；本功能不是对项目已有配置鉴权风险的全面整改。

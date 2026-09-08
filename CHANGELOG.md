@@ -16,14 +16,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - scorer 编译仅解析 AST 为受限不可变计划，不使用 eval/exec 或执行 Python 字节码；限制字节、节点、深度、候选与解释体积，检查有限数值和定义域，所有短路只执行选中路径。
 - 搜索在读请求体前校验服务令牌，实际流字节限 64 KiB；检查 UTF-8 编码和 JSON 嵌套，覆盖 ASGI root_path。新增 explain 验证不回显原始输入。
+- **Survey 整合保护**：`/v1/survey-search` 同样进入上述预鉴权和请求体保护；该端点的验证错误只返回静态字段路径和错误类型（最多20项），不回显原始输入、验证器上下文或 api_keys 动态键名。其他路由的原验证协议不变。
 
 ### Fix
 
 - 修复 CLI `--direct --ranking auto` 将权重 provider 错传为 api_keys 的参数错位，改用关键字参数并增加真实 provider 调用回归测试。
+- Survey 顶层 `ranking` / `scorer` / `explain`（包括 null/false）明确返回400，指引使用 `/v1/search`，不再静默丢弃调用方的自定义排序。保留原有 survey 规划、规则过滤和 S2 节流行为。
 
 ### Scope
 
-- 本次不修改版本号或发布镜像，不接入 qatlasd/网页，不实现独立 `/v1/rank`、候选导出或服务端 LLM 程序生成。详见 `docs/scorers.md`。
+- Scorer及整合安全补丁尚未发布；整合继承远程0.6.0版本信息，不覆盖已有发布物。本次不修改 qatlasd/网页，不实现独立 `/v1/rank`、候选导出或服务端 LLM 评分程序生成。详见 `docs/scorers.md` 和 `docs/survey-search.md`。
+
+## v0.6.0 (2026-09-08)
+
+### Feat
+
+- **有界规则化 survey 检索**（`POST /v1/survey-search`，qatlas-search#1）：接受 `goal`、可选 `queries`（≤6）、`rules`（`authors` / `venues` / `year_from` / `year_to` / `min_citations` / `sort`）、`sources`、`max_results`、`agentic`。规则是对有界取回集合的硬过滤——缺失元数据不满足过滤条件；`agentic` 下配置的 LLM 只做查询扩展与有界打分权重建议，不能放宽显式规则或虚构论文。响应回传生效 plan、逐查询计数/错误、真实 LLM token 用量与 `coverage.filter_mode="post_filter_bounded", exhaustive=false`，空结果不再被呈现为穷尽式作者检索。`api_keys` 仅可信 qatlasd 网关注入，plan 不回显凭据。
+- **Semantic Scholar 请求节流**：`api.semanticscholar.org` 的请求发起（含重试）按 key 维度在单进程内至少间隔 1 秒（`RequestSlots`，进程级、跨线程共享；身份查询与关键词搜索共用同一闸门，key 以 sha256 指纹入槽不外泄）。多副本部署需共享限流或粘性路由，README 已注明。
 
 ## v0.5.0 (2026-09-08)
 

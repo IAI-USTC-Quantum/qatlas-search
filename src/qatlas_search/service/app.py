@@ -85,9 +85,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from qatlas_search.survey import SurveyRequest, survey_search
 from qatlas_search import __version__
 from qatlas_search.agent import conclude
 from qatlas_search.backends import all_backends, backend_meta, select_backends
@@ -97,6 +100,7 @@ from qatlas_search.intent import extract_weights
 from qatlas_search.models import Paper, SearchQuery
 from qatlas_search.service.admin import register_admin_routes
 from qatlas_search.service.body_limit import SearchBodyLimitMiddleware
+from qatlas_search.service.survey_validation import survey_validation_response
 from qatlas_search.scorers import ScorerError, capabilities, compile_scorer
 
 _MAX_RESULTS_CAP = 100
@@ -187,6 +191,14 @@ def create_app(
     async def scorer_error_handler(request, exc: ScorerError):
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(request, exc: RequestValidationError):
+        # Use the matched route, not a raw path comparison, so mounted/root_path
+        # deployments get the same redaction as direct requests.
+        if getattr(request.scope.get("route"), "path", None) == "/v1/survey-search":
+            return survey_validation_response(exc)
+        return await request_validation_exception_handler(request, exc)
+
     def _check_token(authorization: Optional[str]) -> None:
         if settings.service_token and authorization != f"Bearer {settings.service_token}":
             raise HTTPException(status_code=401, detail="invalid or missing bearer token")
@@ -196,6 +208,12 @@ def create_app(
             "agent_configured": settings.agent_configured(),
             "backends": {b.name: b.available(settings) for b in all_backends()},
         }
+
+    @app.post("/v1/survey-search")
+    def survey(req: SurveyRequest, authorization: Optional[str] = Header(default=None)):
+        _check_token(authorization)
+        req.api_keys = _sanitize_keys(req.api_keys)
+        return survey_search(req, settings)
 
     @app.post("/v1/search")
     def search(req: SearchRequest, authorization: Optional[str] = Header(default=None)):

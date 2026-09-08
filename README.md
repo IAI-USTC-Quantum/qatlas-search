@@ -63,6 +63,8 @@ GET /v1/backends → {"backends": [{name, label, category,
                   # backend 目录：qatlasd 据此渲染前端复选框；
                   # available 只反映服务端 key/配置，不含请求级 key
 
+POST /v1/survey-search → 有界多查询规划及规则过滤（独立接口，不接受 scorer 参数）
+
 GET /v1/scoring/capabilities → 版本化评分语法、特征、函数、资源限额及示例
 
 GET /healthz → {"status": "ok", "agent_configured": bool,
@@ -104,7 +106,7 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
   论文并入结果按用户原始查询统一打分。纯网页勾选不触发二轮（网页命中直接
   参与排名）；二轮失败记 `errors["reinject"]`，不影响一轮结果。开关为
   `reinject.py` 的 `REINJECT_ENABLED` 代码常量。
-- 配置了 `search.service_token` 时，`/v1/search`、`/v1/backends`、
+- 配置了 `search.service_token` 时，`/v1/search`、`/v1/survey-search`、`/v1/backends`、
   `/v1/scoring/capabilities` 与 `/v1/admin/*` 校验 `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
   不符返回 401；`/healthz` 始终开放，供探针使用。
 - `/v1/admin/*` 供 qatlasd 管理页代理调用：manifest 中 secret 字段永远打码，
@@ -337,3 +339,45 @@ OpenAlex DOI / S2 paper 端点形状与 identity-only fan-out 收窄）、reinje
 rag 的故障隔离与就绪位、排序与去重、config 加载（含嵌套 agent/rag 段拍平）、
 agent（mock LLM 端点）、FastAPI 服务（TestClient + 假 backend：命中形状 /
 agent 开关 / token 401 / healthz）。带 `network` 标记的 live 用例默认跳过。
+
+
+## Bounded survey search
+
+`POST /v1/survey-search` accepts `goal`, an optional `queries` list (up to 6),
+`rules` (`authors`, `venues`, `year_from`, `year_to`, `min_citations`, `sort`),
+`sources`, `max_results`, and `agentic`. The trusted qatlasd gateway may inject
+`api_keys`; keys are never echoed in the plan. `sort` is relevance/newest/citations.
+
+When agentic is enabled, the configured LLM proposes additional keywords and
+bounded scoring weights. Explicit rules remain hard constraints; the LLM cannot
+relax them or invent returned papers. Results are filtered from bounded provider
+responses, deduplicated and ranked using the existing scoring module. The
+response includes the effective plan, per-query counts/errors, actual LLM token
+usage and `coverage.filter_mode="post_filter_bounded", exhaustive=false`.
+Missing metadata does not satisfy a filter. This is not exhaustive author/journal
+pagination or a global citation-count ranking.
+
+**与 Scorer 共存的边界**：survey 不接受顶层 `ranking`、`scorer`、`explain`，即使值为
+null/false也返回400；需要自定义评分请用 `/v1/search`，不会忽略程序后使用默认排序。
+两条检索路由共享令牌预鉴权、64KiB实际请求体、UTF-8及JSON深度保护；survey验证失败
+返回安全的422结构，不回显请求级Key或原始输入。原有survey规划和“先过滤后合并”语义不变。
+完整请求、错误及兼容性说明见 [Survey 整合指南](docs/survey-search.md)。
+
+Semantic Scholar request starts (including retries) are paced at least 1 second
+apart per key across threads in one process. Run one process per S2 key, or use a
+shared limiter/sticky routing when scaling across processes/replicas. Identity
+lookups and keyword searches share this gate; key fingerprints are not exposed.
+The gate applies to all S2 callers (ordinary search, scorer, survey and reinject),
+not just survey. Queue waiting is outside the HTTP request timeout; there is no
+end-to-end wait deadline or key-slot eviction yet. This can increase latency for
+concurrent requests sharing a key. Other providers, including OpenAlex, do not use
+this gate.
+
+Public clients use qatlasd `/api/search/survey`. Its agentic mode uses the existing
+per-user daily quota and token accounting. Deploy this service before upgrading
+qatlasd; old routes remain compatible.
+
+Author rules normalize name strings (including hyphens/Unicode); they are not
+ORCID/author-ID disambiguation. Likewise, a journal name may require explicit
+aliases. Retain researcher-homepage/source review before promoting search hits
+to a research frontier.
