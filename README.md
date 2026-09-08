@@ -258,3 +258,34 @@ uv run pytest -q
 agent/rag 段拍平）、agent（mock LLM 端点）、FastAPI 服务（TestClient + 假
 backend：命中形状 / agent 开关 / token 401 / healthz）。带 `network` 标记的
 live 用例默认跳过。
+
+
+## Bounded survey search
+
+`POST /v1/survey-search` accepts `goal`, an optional `queries` list (up to 6),
+`rules` (`authors`, `venues`, `year_from`, `year_to`, `min_citations`, `sort`),
+`sources`, `max_results`, and `agentic`. The trusted qatlasd gateway may inject
+`api_keys`; keys are never echoed in the plan. `sort` is relevance/newest/citations.
+
+When agentic is enabled, the configured LLM proposes additional keywords and
+bounded scoring weights. Explicit rules remain hard constraints; the LLM cannot
+relax them or invent returned papers. Results are filtered from bounded provider
+responses, deduplicated and ranked using the existing scoring module. The
+response includes the effective plan, per-query counts/errors, actual LLM token
+usage and `coverage.filter_mode="post_filter_bounded", exhaustive=false`.
+Missing metadata does not satisfy a filter. This is not exhaustive author/journal
+pagination or a global citation-count ranking.
+
+Semantic Scholar request starts (including retries) are paced at least 1 second
+apart per key across threads in one process. Run one process per S2 key, or use a
+shared limiter/sticky routing when scaling across processes/replicas. Identity
+lookups and keyword searches share this gate; key fingerprints are not exposed.
+
+Public clients use qatlasd `/api/search/survey`. Its agentic mode uses the existing
+per-user daily quota and token accounting. Deploy this service before upgrading
+qatlasd; old routes remain compatible.
+
+Author rules normalize name strings (including hyphens/Unicode); they are not
+ORCID/author-ID disambiguation. Likewise, a journal name may require explicit
+aliases. Retain researcher-homepage/source review before promoting search hits
+to a research frontier.

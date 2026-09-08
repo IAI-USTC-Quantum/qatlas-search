@@ -76,6 +76,7 @@ from typing import Optional
 from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
+from qatlas_search.survey import SurveyRequest, survey_search
 from qatlas_search import __version__
 from qatlas_search.agent import conclude
 from qatlas_search.backends import all_backends, backend_meta, select_backends
@@ -167,6 +168,12 @@ def create_app(
             "agent_configured": settings.agent_configured(),
             "backends": {b.name: b.available(settings) for b in all_backends()},
         }
+
+    @app.post("/v1/survey-search")
+    def survey(req: SurveyRequest, authorization: Optional[str] = Header(default=None)):
+        _check_token(authorization)
+        req.api_keys = _sanitize_keys(req.api_keys)
+        return survey_search(req, settings)
 
     @app.post("/v1/search")
     def search(req: SearchRequest, authorization: Optional[str] = Header(default=None)):
