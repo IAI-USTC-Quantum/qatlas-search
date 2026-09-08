@@ -41,15 +41,13 @@ class OpenAireBackend(Backend):
     requires_key = False
     cost_tier = COST_MEDIUM
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         params = {"keywords": query.text, "size": query.max_results, "page": 1, "format": "json"}
         try:
             resp = self._get(settings, _OPENAIRE_SEARCH, params=params)
-            return self._parse(resp.json())
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []

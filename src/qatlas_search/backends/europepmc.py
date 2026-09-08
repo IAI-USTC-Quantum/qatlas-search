@@ -22,8 +22,7 @@ class EuropePmcBackend(Backend):
     requires_key = False
     cost_tier = COST_MEDIUM  # core records carry full abstracts
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         params = {
             "query": query.text,
             "format": "json",
@@ -33,10 +32,9 @@ class EuropePmcBackend(Backend):
         }
         try:
             resp = self._get(settings, _EUROPEPMC_SEARCH, params=params)
-            return self._parse(resp.json())
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []

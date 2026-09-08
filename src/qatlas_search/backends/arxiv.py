@@ -54,17 +54,17 @@ class ArxivBackend(Backend):
         """
         return f"{_ARXIV_API}?search_query={quote(self._build_query(query), safe=':+')}"
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         try:
             if query.identity_only:
                 if not query.arxiv_id:
                     # DOI-only identity: the arXiv API has no DOI lookup —
                     # skip without a call, not as a failure.
-                    return []
-                # Identity lookup: id_list takes the identifier itself (old
-                # style "quant-ph/9508027" included); sortBy/sortOrder are
-                # search_query-only parameters.
+                    return [], None
+                # Identity lookup (round-1 user queries and round-2 reinject
+                # derived queries alike): id_list takes the identifier itself
+                # (old style "quant-ph/9508027" included); sortBy/sortOrder
+                # are search_query-only parameters.
                 resp = self._get(
                     settings,
                     _ARXIV_API,
@@ -73,7 +73,7 @@ class ArxivBackend(Backend):
                         "max_results": query.max_results,
                     },
                 )
-                return self._parse(resp.text)
+                return self._parse(resp.text), None
             resp = self._get(
                 settings,
                 self._search_url(query),
@@ -84,10 +84,9 @@ class ArxivBackend(Backend):
                     "sortOrder": "descending",
                 },
             )
-            return self._parse(resp.text)
+            return self._parse(resp.text), None
         except Exception as exc:  # noqa: BLE001 - resilience by contract
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, xml_text: str) -> list[Paper]:
         root = ET.fromstring(xml_text)

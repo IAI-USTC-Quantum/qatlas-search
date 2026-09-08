@@ -4,7 +4,13 @@ Two result modes share the same fan-out:
 
 - ``run_direct`` — the deterministic *fused* path (the default). Results
   are merged and scored by ``ranking.rank`` — lexical-first,
-  citation-aware. When ``weights_provider`` is given (the
+  citation-aware. When the selection MIXES web and scholarly engines and
+  ``reinject.REINJECT_ENABLED`` is on, web hits feed the round-2 reinject
+  stage (reinject.py): derived queries go to exactly round 1's scholarly
+  backends, and the papers they discover join the round-1 pool before
+  merge/score — always scored against the user's original query. Any other
+  selection (web-only, scholarly-only) or the flag off keeps the classic
+  behaviour: web hits rank themselves. When ``weights_provider`` is given (the
   ``ranking: "auto"`` intent path) it is submitted into the SAME pool
   before the backends, so the LLM intent call runs concurrently with
   the fan-out instead of adding serial latency; the extracted
@@ -17,8 +23,9 @@ Two result modes share the same fan-out:
 
 Backends run in a thread pool because each is a blocking ``requests``
 call; a per-backend failure is isolated by the backend contract
-(returns ``[]`` + sets ``last_error``), so a single 429 or timeout never
-sinks the batch.
+(returns ``([], reason)`` — the error rides the return value, never
+instance state, so attribution stays correct under concurrent requests),
+and a single 429 or timeout never sinks the batch.
 
 Per-request API keys (``api_keys``) override the server-level key of
 exactly one backend: the engine hands every backend its own Settings copy
@@ -33,10 +40,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Mapping, Optional
 
-from qatlas_search.backends.base import Backend
+from qatlas_search.backends.base import CATEGORY_WEB, Backend
 from qatlas_search.config import Settings
 from qatlas_search.models import Paper, SearchQuery
 from qatlas_search.ranking import rank
+from qatlas_search.reinject import REINJECT_ENABLED, expand as _expand
 from qatlas_search.scoring import ScoringWeights
 
 #: Produces ``(weights | None, reason | None)``; never raises (see intent.py).
@@ -50,6 +58,10 @@ class SearchOutcome:
     errors: dict[str, str] = field(default_factory=dict)
     #: Weights that actually scored the papers (None = code defaults).
     weights: Optional[ScoringWeights] = None
+    #: Observational only: per-backend hit counts from the round-2 reinject
+    #: stage. Never consulted by merge/rank; ``per_backend_counts`` above
+    #: keeps its round-1-only meaning.
+    reinject_counts: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -79,23 +91,28 @@ def _fan_out(
     settings: Settings,
     api_keys: Optional[Mapping[str, str]],
     weights_provider: Optional[WeightsProvider],
-) -> tuple[dict[str, list[Paper]], Optional[ScoringWeights], Optional[str]]:
+) -> tuple[
+    dict[str, list[Paper]], dict[str, str], Optional[ScoringWeights], Optional[str]
+]:
     """Run the backends (plus the optional intent provider) concurrently.
 
-    Returns (name -> hits, weights, intent_reason); every selected backend
-    is present in the mapping (possibly empty) and backend failures are
-    recorded into ``b.last_error`` for the caller to collect.
+    Returns (name -> hits, name -> error, weights, intent_reason); every
+    selected backend is present in the mapping (possibly empty). A backend's
+    failure arrives as its error string in the same return value as its
+    papers, so attribution is correct by construction even when concurrent
+    requests share the registry's backend singletons.
 
     An identity-only query (empty text + arXiv id / DOI) fans out to the
     backends that declare ``supports_identity`` only; the rest are skipped
     without a call — an empty search string would be a guaranteed per-backend
     400, which is "can't help" rather than "failed", so they stay [] with no
-    ``last_error``.
+    error recorded.
     """
     run = backends
     if query.identity_only:
         run = [b for b in backends if b.supports_identity]
     found: dict[str, list[Paper]] = {b.name: [] for b in backends}
+    errors: dict[str, str] = {}
     weights: Optional[ScoringWeights] = None
     intent_reason: Optional[str] = None
 
@@ -110,24 +127,28 @@ def _fan_out(
             for fut in as_completed(list(futures)):
                 b = futures[fut]
                 try:
-                    found[b.name] = fut.result()
-                except Exception as exc:  # noqa: BLE001 - belt and suspenders
+                    result = fut.result()
+                    if not (isinstance(result, tuple) and len(result) == 2):
+                        # A bare-list return (legacy contract) of length 2
+                        # would unpack "successfully" into (papers, error)
+                        # garbage; fail loudly into errors instead.
+                        raise ValueError(
+                            "contract violation: search() returned "
+                            f"{type(result).__name__}, expected (papers, error)"
+                        )
+                    papers, err = result
+                    found[b.name] = papers
+                    if err:
+                        errors[b.name] = err
+                except Exception as exc:  # noqa: BLE001 - contract-violation guard
                     found[b.name] = []
-                    b.last_error = f"{type(exc).__name__}: {exc}"
+                    errors[b.name] = f"{type(exc).__name__}: {exc}"
             if intent_future is not None:
                 try:
                     weights, intent_reason = intent_future.result()
                 except Exception as exc:  # noqa: BLE001 - provider contract
                     weights, intent_reason = None, f"{type(exc).__name__}: {exc}"
-    return found, weights, intent_reason
-
-
-def _collect_errors(backends: list[Backend]) -> dict[str, str]:
-    errors: dict[str, str] = {}
-    for b in backends:
-        if b.last_error:
-            errors[b.name] = b.last_error
-    return errors
+    return found, errors, weights, intent_reason
 
 
 def run_direct(
@@ -137,22 +158,46 @@ def run_direct(
     api_keys: Optional[Mapping[str, str]] = None,
     weights_provider: Optional[WeightsProvider] = None,
 ) -> SearchOutcome:
-    per_backend, weights, intent_reason = _fan_out(
+    per_backend, errors, weights, intent_reason = _fan_out(
         query, backends, settings, api_keys, weights_provider
     )
     raw: list[Paper] = []
     counts: dict[str, int] = {}
+    web_hits: list[Paper] = []
+    academic: list[Backend] = []
     for b in backends:
         found = per_backend.get(b.name, [])
         counts[b.name] = len(found)
-        raw += found
+        if b.category == CATEGORY_WEB:
+            web_hits += found
+        else:
+            academic.append(b)
+            raw += found
 
-    errors = _collect_errors(backends)
+    reinject_counts: dict[str, int] = {}
+    if REINJECT_ENABLED and web_hits and academic:
+        # Mixed selection: web hits become round-2 material and the derived
+        # queries go to exactly round 1's scholarly backends. Any other
+        # selection (web-only, scholarly-only) or the flag off keeps the
+        # classic behaviour — web hits simply join the fused ranking.
+        discovered, reinject_counts, reinject_err = _expand(
+            query, web_hits, academic, settings, api_keys
+        )
+        raw += discovered
+        if reinject_err:
+            errors["reinject"] = reinject_err
+    else:
+        raw += web_hits
+
     if intent_reason:
         errors["intent"] = intent_reason
     ranked = rank(query, raw, weights)
     return SearchOutcome(
-        papers=ranked, per_backend_counts=counts, errors=errors, weights=weights
+        papers=ranked,
+        per_backend_counts=counts,
+        errors=errors,
+        weights=weights,
+        reinject_counts=reinject_counts,
     )
 
 
@@ -162,5 +207,5 @@ def run_multi(
     settings: Settings,
     api_keys: Optional[Mapping[str, str]] = None,
 ) -> MultiOutcome:
-    per_backend, _, _ = _fan_out(query, backends, settings, api_keys, None)
-    return MultiOutcome(results=per_backend, errors=_collect_errors(backends))
+    per_backend, errors, _, _ = _fan_out(query, backends, settings, api_keys, None)
+    return MultiOutcome(results=per_backend, errors=errors)

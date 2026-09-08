@@ -19,7 +19,7 @@ class FakeBackend(Backend):
     requires_key = False
     cost_tier = COST_FAST
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         return [
             Paper(
                 title="Surface code thresholds",
@@ -33,7 +33,7 @@ class FakeBackend(Backend):
                 score=1.5,
             ),
             Paper(title="Lattice surgery primer", source=self.name, score=0.5),
-        ]
+        ], None
 
 
 @pytest.fixture()

@@ -83,9 +83,10 @@ def test_wikipedia_parse() -> None:
 
 def test_wikipedia_request_shape(monkeypatch) -> None:
     captured = _capture_request(monkeypatch, _WIKIPEDIA)
-    papers = WikipediaBackend().search(
+    papers, err = WikipediaBackend().search(
         SearchQuery.parse("quantum computing", max_results=3), Settings()
     )
+    assert err is None
     assert papers and papers[0].source == "wikipedia"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://en.wikipedia.org/w/api.php"
@@ -142,16 +143,16 @@ def test_searxng_available_and_noop_without_url(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     monkeypatch.setattr(base.requests, "request", boom)
-    assert b.search(SearchQuery.parse("q"), Settings()) == []
-    assert b.last_error is None
+    assert b.search(SearchQuery.parse("q"), Settings()) == ([], None)
 
 
 def test_searxng_request_shape(monkeypatch) -> None:
     captured = _capture_request(monkeypatch, _SEARXNG)
     # Trailing slash on purpose: the backend must rstrip() the base URL.
-    papers = SearxngBackend().search(
+    papers, err = SearxngBackend().search(
         SearchQuery.parse("hybrid"), Settings(searxng_url="http://sx/")
     )
+    assert err is None
     assert papers and papers[0].source == "searxng"
     assert captured["method"] == "GET"
     assert captured["url"] == "http://sx/search"
@@ -191,9 +192,10 @@ def test_exa_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     assert b.available(Settings(exa_api_key="exa-key")) is True
 
     captured = _capture_request(monkeypatch, _EXA)
-    papers = b.search(
+    papers, err = b.search(
         SearchQuery.parse("neural", max_results=4), Settings(exa_api_key="exa-key")
     )
+    assert err is None
     assert papers and papers[0].source == "exa"
     assert captured["method"] == "POST"
     assert captured["url"] == "https://api.exa.ai/search"
@@ -240,9 +242,10 @@ def test_serper_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     assert b.available(Settings(serper_api_key="serper-key")) is True
 
     captured = _capture_request(monkeypatch, _SERPER)
-    papers = b.search(
+    papers, err = b.search(
         SearchQuery.parse("serp", max_results=7), Settings(serper_api_key="serper-key")
     )
+    assert err is None
     assert papers and papers[0].source == "serper"
     assert captured["method"] == "POST"
     assert captured["url"] == "https://google.serper.dev/search"
@@ -282,10 +285,11 @@ def test_brave_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     assert b.available(Settings(brave_api_key="brave-key")) is True
 
     captured = _capture_request(monkeypatch, _BRAVE)
-    papers = b.search(
+    papers, err = b.search(
         SearchQuery.parse("independent", max_results=5),
         Settings(brave_api_key="brave-key"),
     )
+    assert err is None
     assert papers and papers[0].source == "brave"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://api.search.brave.com/res/v1/web/search"
@@ -334,7 +338,8 @@ def test_kagi_unavailable_without_key_and_request_shape(monkeypatch) -> None:
     assert b.available(Settings(kagi_api_key="kagi-key")) is True
 
     captured = _capture_request(monkeypatch, _KAGI)
-    papers = b.search(SearchQuery.parse("ad-free"), Settings(kagi_api_key="kagi-key"))
+    papers, err = b.search(SearchQuery.parse("ad-free"), Settings(kagi_api_key="kagi-key"))
+    assert err is None
     assert papers and papers[0].source == "kagi"
     assert captured["method"] == "GET"
     assert captured["url"] == "https://kagi.com/api/v1/search"

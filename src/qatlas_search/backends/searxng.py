@@ -30,21 +30,19 @@ class SearxngBackend(Backend):
     def available(self, settings: Settings) -> bool:
         return bool(settings.searxng_url)
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         base = (settings.searxng_url or "").rstrip("/")
         if not base:
-            return []
+            return [], None
         try:
             resp = self._get(
                 settings,
                 f"{base}/search",
                 params={"q": query.text, "format": "json", "pageno": 1},
             )
-            return self._parse(resp.json())
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []

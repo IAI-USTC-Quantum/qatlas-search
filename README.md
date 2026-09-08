@@ -19,7 +19,8 @@
    qatlasd ── 用户 auth、计量、身份锚定都在这里完成
         │  Authorization: Bearer <search.remote.token>
         ▼
- qatlas-search (本服务) ── fan-out 到各数据源，可选 LLM 总结
+ qatlas-search (本服务) ── fan-out 到各数据源 → 融合排序，可选 LLM 总结
+        │                 （fused 混合勾选时，网页命中经 reinject 二轮反喂学术源）
         │
         ▼
  学术源: arXiv / OpenAlex / Semantic Scholar / Crossref / PubMed /
@@ -35,11 +36,12 @@
 
 ```
 POST /v1/search
-  请求:  {"query": str, "max_results": int = 10,
+  请求:  {"query": str = "", "max_results": int = 10,
           "sources": [str] | null, "agent": bool = false,
           "ranking": "auto" | null,
           "mode": "fused" | "multi" = "fused",
-          "api_keys": {backend: key} | null}
+          "api_keys": {backend: key} | null,
+          "arxiv_id": str | null, "doi": str | null, "title": str | null}
   响应(fused): {"hits": [{title, authors, year, doi, arxiv_id, url,
                     venue, citations, source, score, score_detail,
                     raw_rank, raw_score}],
@@ -47,7 +49,7 @@ POST /v1/search
           "ranking": {"source": "llm"|"default",
                       "weights": {...} | null},
           "usage": {"llm_tokens": int},
-          "errors": {backend|intent|agent: msg}}
+          "errors": {backend|intent|agent|reinject: msg}}
   响应(multi):  {"results": {backend: [hit, ...]},   # 每个平台一份原始
                                           # 命中列表，不做跨源合并/排序
           "conclusion": null,
@@ -85,6 +87,18 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
 - `api_keys` 由 qatlasd 注入（当前用户在网页端配置的第三方 key），只覆盖对应
   backend，服务端 YAML 里的同名 key 是兜底；本服务不持久化任何请求级 key。
 - `mode: "multi"` 时忽略 `agent` 与 `ranking`（没有融合后的 top 集合）。
+- **身份查询**（v0.4.0）：`query` 为空而 `arxiv_id` / `doi` 在场时走精确取回而非
+  空搜索 fan-out——只调能解析身份的源（arXiv `id_list`、OpenAlex `filter=doi:`、
+  Semantic Scholar `paper/arXiv:…` / `paper/DOI:…` 单对象端点），其余源静默跳过
+  （不发请求、不记 error）；`query` 与身份全空但有 `title` 时按标题搜索；四者
+  全空返回 400。`query` 非空时身份字段不参与，行为与从前一致。
+- **reinject 二轮检索**（v0.5.0，仅 fused）：`sources` 同时含网页源与学术源时，
+  网页命中不进融合排名，而是被解析成 ≤3 条二轮查询——链接里的 arXiv/DOI
+  标识符经身份端点精确取回，网页标题做成引号短语——**只打一轮勾选的学术源**
+  （sources 白名单不扩大；标识符无归属源时丢弃、名额让给标题通道）。发现的
+  论文并入结果按用户原始查询统一打分。纯网页勾选不触发二轮（网页命中直接
+  参与排名）；二轮失败记 `errors["reinject"]`，不影响一轮结果。开关为
+  `reinject.py` 的 `REINJECT_ENABLED` 代码常量。
 - 配置了 `search.service_token` 时，`/v1/search`、`/v1/backends` 与 `/v1/admin/*`
   校验 `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
   不符返回 401；`/healthz` 始终开放，供探针使用。
@@ -196,6 +210,25 @@ uv run pytest -q                 # 默认全离线；真打外网的用例标了
 uv run uvicorn qatlas_search.service.app:app --port 8600
 ```
 
+### 新增 backend（开发者必读）
+
+- **失败契约（v0.5.0 起）**：`search(query, settings) -> (papers, error)`——返回
+  `(list[Paper], str | None)` 元组；任何网络/解析失败返回 `([], 原因)` 而非抛
+  异常。错误**只走返回值**：实例属性 `last_error` 已删除（并发请求共享注册表
+  单例，错误随返回值走才能保证归属正确）。
+- **类属性**：`name` / `label`（UI 展示名）/ `category`（`academic` | `web`）/
+  `requires_key` + `key_setting`（该源 key 在 Settings 里的字段名，请求级
+  `api_keys` 的注入槽）/ `cost_tier`。能按标识符精确取回的源再设
+  `supports_identity = True`，并在 `search()` 开头处理 `query.identity_only`——
+  不适用的身份种类返回 `([], None)` 静默跳过（"帮不上忙"不是"失败"）。
+- HTTP 一律经基类 `_get` / `_post`（共享重试/退避与 User-Agent）；响应解析放
+  `_parse`。
+- 测试约定：mock `base.requests.request` 断言请求形状；成功路径必须断言
+  `err is None`。参考 `tests/test_identity_search.py`、`tests/test_reinject.py`。
+- 要加新的执行阶段，参考 `reinject.py`：目标 backend 由调用方传入（不碰全局
+  注册表）、同源顺序 + 跨源并行、错误逐查询聚合、`engine.run_direct` 只留一行
+  接线。
+
 ## CLI
 
 `qatlas-search` 默认是 **server 模式**：POST 到 qatlasd 的
@@ -253,11 +286,13 @@ git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin master vX.Y.Z
 uv run pytest -q
 ```
 
-离线覆盖：各 backend 的 `_parse`（固定 fixture）、catalog 与 rag 的请求形状
-（mock requests）、rag 的故障隔离与就绪位、排序与去重、config 加载（含嵌套
-agent/rag 段拍平）、agent（mock LLM 端点）、FastAPI 服务（TestClient + 假
-backend：命中形状 / agent 开关 / token 401 / healthz）。带 `network` 标记的
-live 用例默认跳过。
+离线覆盖：各 backend 的 `_parse`（固定 fixture）、身份查询（arXiv `id_list` /
+OpenAlex DOI / S2 paper 端点形状与 identity-only fan-out 收窄）、reinject
+（混合门控 / 白名单 / 路由 / 错误聚合 / 契约守卫）、`(papers, error)` 元组契约
+（成功路径断言 `err is None`）、catalog 与 rag 的请求形状（mock requests）、
+rag 的故障隔离与就绪位、排序与去重、config 加载（含嵌套 agent/rag 段拍平）、
+agent（mock LLM 端点）、FastAPI 服务（TestClient + 假 backend：命中形状 /
+agent 开关 / token 401 / healthz）。带 `network` 标记的 live 用例默认跳过。
 
 
 ## Bounded survey search

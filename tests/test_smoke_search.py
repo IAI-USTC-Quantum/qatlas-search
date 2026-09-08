@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
 
 
 def test_version_exposed() -> None:
     import qatlas_search
 
-    assert qatlas_search.__version__ == "0.3.0"
+    # Compare against the VERSION file instead of a hardcoded literal so a
+    # bump that misses one of the two spots fails loudly (v0.4.0 missed
+    # __init__ and this test masked it by still passing).
+    version_file = Path(__file__).resolve().parent.parent / "VERSION"
+    assert qatlas_search.__version__ == version_file.read_text().strip()
 
 
 def test_cli_module_imports() -> None:

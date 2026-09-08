@@ -17,8 +17,7 @@ being faked — the ranker reasons about absence correctly.
 ``server_url`` / ``token`` come straight from :class:`Settings` (the
 ``search:`` section of the YAML config); without both, ``available()`` is
 False and the backend is never selected. Any failure (server unreachable,
-non-2xx) degrades gracefully to zero results with ``last_error`` set — never
-an exception.
+non-2xx) degrades gracefully to ``([], reason)`` — never an exception.
 """
 
 from __future__ import annotations
@@ -37,12 +36,11 @@ class CatalogBackend(Backend):
     def available(self, settings: Settings) -> bool:
         return bool(settings.server_url and settings.token)
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         base = (settings.server_url or "").rstrip("/")
         token = settings.token
         if not (base and token):
-            return []
+            return [], None
         try:
             resp = request_with_retry(
                 "GET",
@@ -53,9 +51,8 @@ class CatalogBackend(Backend):
             )
             data = resp.json()
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"server: {type(exc).__name__}: {exc}"
-            return []
-        return self._parse(data, base)
+            return [], f"server: {type(exc).__name__}: {exc}"
+        return self._parse(data, base), None
 
     @staticmethod
     def _to_paper(item: dict, rank: int, base: str) -> Paper | None:

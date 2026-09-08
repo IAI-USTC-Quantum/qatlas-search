@@ -40,15 +40,15 @@ class OpenAlexBackend(Backend):
     cost_tier = COST_MEDIUM
     supports_identity = True
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         if query.identity_only and not query.doi:
             # arXiv-only identity: OpenAlex has no arXiv-id filter — skip
             # without a call, not as a failure.
-            return []
+            return [], None
         if query.identity_only:
-            # Exact-identity lookup: the doi: filter matches at most one
-            # work, so there is nothing to sort by relevance.
+            # Exact-identity lookup (round-1 user queries and round-2
+            # reinject derived queries alike): the doi: filter matches at
+            # most one work, so there is nothing to sort by relevance.
             params: dict = {
                 "filter": f"doi:{normalize_doi(query.doi or '')}",
                 "per_page": query.max_results,
@@ -57,8 +57,9 @@ class OpenAlexBackend(Backend):
             params = {
                 "search": query.text,
                 "per_page": query.max_results,
-                # Relevance first; citations enter via the ranker so the lexical
-                # signal isn't drowned out by a single mega-cited survey.
+                # Relevance first; citations enter via the ranker so the
+                # lexical signal isn't drowned out by a single mega-cited
+                # survey.
                 "sort": "relevance_score:desc",
             }
         if settings.openalex_email:
@@ -67,10 +68,9 @@ class OpenAlexBackend(Backend):
             params["api_key"] = settings.openalex_api_key
         try:
             resp = self._get(settings, _OPENALEX_WORKS, params=params)
-            return self._parse(resp.json())
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []

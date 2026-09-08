@@ -106,7 +106,8 @@ def test_arxiv_identity_lookup_uses_id_list(capture, monkeypatch, identifier) ->
     )
     b = ArxivBackend()
     q = SearchQuery.parse("", arxiv_id=identifier, max_results=5)
-    papers = b.search(q, Settings())
+    papers, err = b.search(q, Settings())
+    assert err is None
     assert len(papers) == 1
     (call,) = capture
     assert call["method"] == "GET"
@@ -116,7 +117,6 @@ def test_arxiv_identity_lookup_uses_id_list(capture, monkeypatch, identifier) ->
     assert call["params"]["max_results"] == 5
     # sortBy/sortOrder are search_query-only parameters.
     assert "sortBy" not in call["params"]
-    assert b.last_error is None
 
 
 def test_arxiv_identity_parses_the_entry(monkeypatch) -> None:
@@ -129,8 +129,7 @@ def test_arxiv_identity_parses_the_entry(monkeypatch) -> None:
 
 def test_arxiv_doi_only_identity_skips_http(no_http) -> None:
     b = ArxivBackend()
-    assert b.search(SearchQuery.parse("", doi="10.1/x"), Settings()) == []
-    assert b.last_error is None  # a skip is not a failure
+    assert b.search(SearchQuery.parse("", doi="10.1/x"), Settings()) == ([], None)  # a skip is not a failure
 
 
 # --- openalex: filter=doi: -----------------------------------------------------
@@ -144,7 +143,8 @@ def test_openalex_identity_lookup_filters_by_doi(capture, monkeypatch) -> None:
     q = SearchQuery.parse(
         "", doi="https://doi.org/10.1038/Nature12373", max_results=5
     )
-    papers = b.search(q, Settings())
+    papers, err = b.search(q, Settings())
+    assert err is None
     assert len(papers) == 1
     (call,) = capture
     assert call["url"] == _OPENALEX_WORKS
@@ -152,13 +152,11 @@ def test_openalex_identity_lookup_filters_by_doi(capture, monkeypatch) -> None:
     assert "search" not in call["params"]  # no empty-text search fan-out
     assert "sort" not in call["params"]  # relevance sort is search-only
     assert call["params"]["per_page"] == 5
-    assert b.last_error is None
 
 
 def test_openalex_arxiv_only_identity_skips_http(no_http) -> None:
     b = OpenAlexBackend()
-    assert b.search(SearchQuery.parse("", arxiv_id="2501.00010"), Settings()) == []
-    assert b.last_error is None
+    assert b.search(SearchQuery.parse("", arxiv_id="2501.00010"), Settings()) == ([], None)  # a skip is not a failure
 
 
 # --- semantic scholar: paper/{arXiv|DOI} ---------------------------------------
@@ -171,7 +169,8 @@ def test_s2_identity_by_arxiv_id(capture, monkeypatch) -> None:
         lambda self, p, rank=None: Paper(title="t", source="semantic_scholar"),
     )
     b = SemanticScholarBackend()
-    papers = b.search(SearchQuery.parse("", arxiv_id="2501.00010"), Settings())
+    papers, err = b.search(SearchQuery.parse("", arxiv_id="2501.00010"), Settings())
+    assert err is None
     assert len(papers) == 1
     (call,) = capture
     assert call["url"] == f"{_S2_BASE}/paper/arXiv:2501.00010"
@@ -225,9 +224,9 @@ class RecordingFake(Backend):
     requires_key = False
     cost_tier = COST_FAST
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         self.calls += 1
-        return [Paper(title="Surface code thresholds", source=self.name)]
+        return [Paper(title="Surface code thresholds", source=self.name)], None
 
 
 def test_run_multi_skips_non_identity_backends(no_http) -> None:
@@ -272,9 +271,9 @@ class IdentityCaptureBackend(Backend):
     def __init__(self):
         self.seen: SearchQuery | None = None
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         self.seen = query
-        return [Paper(title="Surface code thresholds", source=self.name)]
+        return [Paper(title="Surface code thresholds", source=self.name)], None
 
 
 @pytest.fixture()

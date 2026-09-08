@@ -25,8 +25,7 @@ class KagiBackend(Backend):
     key_setting = "kagi_api_key"
     cost_tier = COST_FAST
 
-    def search(self, query: SearchQuery, settings: Settings) -> list[Paper]:
-        self.last_error = None
+    def search(self, query: SearchQuery, settings: Settings) -> tuple[list[Paper], str | None]:
         try:
             resp = self._get(
                 settings,
@@ -34,10 +33,9 @@ class KagiBackend(Backend):
                 params={"q": query.text},
                 headers={"Authorization": f"Bot {settings.kagi_api_key}"},
             )
-            return self._parse(resp.json())
+            return self._parse(resp.json()), None
         except Exception as exc:  # noqa: BLE001
-            self.last_error = f"{type(exc).__name__}: {exc}"
-            return []
+            return [], f"{type(exc).__name__}: {exc}"
 
     def _parse(self, data: dict) -> list[Paper]:
         out: list[Paper] = []

@@ -97,7 +97,8 @@ def test_rag_search_calls_retrieve_endpoint(monkeypatch) -> None:
 
     monkeypatch.setattr(base.requests, "request", fake_request)
     s = _settings(rag_timeout=5.0)
-    papers = RagBackend().search(SearchQuery.parse("surface code", max_results=5), s)
+    papers, err = RagBackend().search(SearchQuery.parse("surface code", max_results=5), s)
+    assert err is None
     assert len(papers) == 2
     assert captured["method"] == "POST"
     assert captured["url"] == "http://rag:8700/v1/retrieve"
@@ -136,11 +137,10 @@ def test_rag_disabled_never_calls_network(monkeypatch) -> None:
 
     monkeypatch.setattr(base.requests, "request", fail)
     b = RagBackend()
-    assert b.search(SearchQuery.parse("x"), Settings()) == []
-    assert b.last_error is None
+    assert b.search(SearchQuery.parse("x"), Settings()) == ([], None)
 
 
-def test_rag_failure_sets_last_error(monkeypatch) -> None:
+def test_rag_failure_returns_error(monkeypatch) -> None:
     from qatlas_search.backends import base
 
     def boom(method, url, **kwargs):
@@ -149,8 +149,9 @@ def test_rag_failure_sets_last_error(monkeypatch) -> None:
     monkeypatch.setattr(base.requests, "request", boom)
     b = RagBackend()
     s = _settings(request_timeout=0.01)
-    assert b.search(SearchQuery.parse("x"), s) == []
-    assert b.last_error and "down" in b.last_error
+    papers, err = b.search(SearchQuery.parse("x"), s)
+    assert papers == []
+    assert err and "down" in err
 
 
 def test_rag_failure_isolated_from_other_backends(monkeypatch) -> None:
