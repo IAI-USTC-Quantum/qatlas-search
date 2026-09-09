@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) during pre-1.0 development.
 
-## Unreleased
+## v0.7.0 (2026-09-09)
 
 ### Feat
 
@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Scope
 
-- Scorer及整合安全补丁尚未发布；整合继承远程0.6.0版本信息，不覆盖已有发布物。本次不修改 qatlasd/网页，不实现独立 `/v1/rank`、候选导出或服务端 LLM 评分程序生成。详见 `docs/scorers.md` 和 `docs/survey-search.md`。
+- 本版在0.6.0基础上纳入Scorer及整合安全补丁，版本文件同步为0.7.0，不覆盖已有发布物。不修改 qatlasd/网页，不包含独立 `/v1/rank`、候选导出或服务端 LLM 评分程序生成。详见 `docs/scorers.md` 和 `docs/survey-search.md`。
 
 ## v0.6.0 (2026-09-08)
 
