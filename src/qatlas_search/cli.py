@@ -5,12 +5,20 @@ Two modes:
 * **server mode (default)**: POST to qatlasd's ``/api/search/agentic``.
   qatlasd terminates user auth, meters usage and anchors identities, then fans
   out to a qatlas-search service instance. Server URL + bearer token resolve
-  in order: ``--server``/``--token`` flags → the qatlas client auth (lazy
+  in order: ``--server``/``--token`` flags → the plugin ``CliContext`` (when
+  mounted as the ``qatlas search`` command) → the qatlas client auth (lazy
   import; the ``qatlas`` package is optional and its absence is fine) → the
   top-level ``server_url``/``token`` of ``~/.config/qatlas/config.yaml``.
 * **``--direct``**: query the backends from this process
   (``engine.run_direct``) — bring-your-own keys, bypasses qatlasd entirely:
   no metering, no identity anchoring.
+
+Subcommands (all server mode, via qatlasd):
+
+* ``survey GOAL [--author …] [--year-from …] …`` — rule-based survey search
+  (``POST /api/search/survey``), post-filter bounded coverage;
+* ``multi QUERY [--sources a,b]`` — per-backend raw hit lists without
+  cross-source fusion (``POST /api/search/multi``).
 
 Examples::
 
@@ -18,6 +26,8 @@ Examples::
     qatlas-search "VQE ansatz" --no-agent --max-results 5
     qatlas-search --direct '"quantum supremacy" sampling' --tools arxiv,openalex --json
     qatlas-search --list-tools
+    qatlas search survey "topological qubits" --author "Felix von Oppenheim" --min-citations 50
+    qatlas search multi "quantum error correction" --sources arxiv,openalex
 """
 
 from __future__ import annotations
@@ -157,21 +167,24 @@ def _read_scorer_program(path: str):
     return compile_scorer(program)
 
 
-def _resolve_server(args: argparse.Namespace) -> tuple[Optional[str], Optional[str]]:
-    """(base_url, token): CLI flags → qatlas client auth → client config.yaml."""
+def _resolve_server(
+    args: argparse.Namespace, ctx: Optional[object] = None
+) -> tuple[Optional[str], Optional[str]]:
+    """(base_url, token): CLI flags → plugin CliContext → qatlas client auth → client config.yaml."""
     base = args.server
     token = args.token
+    if not (base and token) and ctx is not None:
+        base = base or (getattr(ctx, "server_base_url", "") or None)
+        token = token or (getattr(ctx, "token", "") or None)
     if not (base and token):
         # Lazy: the qatlas client package is optional; any failure here just
         # falls through to the next resolution step.
         try:
-            from qatlas.client._common import default_base_url
-            from qatlas.client.auth import get_stored_token
+            from qatlas.client.plugins.registry import build_cli_context
 
-            if not base:
-                base = default_base_url() or None
-            if base and not token:
-                token = get_stored_token(base) or None
+            resolved = build_cli_context()
+            base = base or (resolved.server_base_url or None)
+            token = token or (resolved.token or None)
         except Exception:
             pass
     if not (base and token):
@@ -189,8 +202,37 @@ def _resolve_server(args: argparse.Namespace) -> tuple[Optional[str], Optional[s
     return base, token
 
 
-def _run_server(args: argparse.Namespace) -> int:
-    base, token = _resolve_server(args)
+def _server_post(base: str, token: Optional[str], path: str, payload: dict, timeout: float = _SERVER_TIMEOUT):
+    """POST to qatlasd, preferring the qatlas client's shared plugin layer.
+
+    When the ``qatlas`` client package is installed (the normal case — this
+    CLI mounts as its plugin), requests go through
+    ``qatlas.client.pluginsupport.server_request`` and inherit its auth /
+    version-negotiation headers and TLS handling for free. Search calls are
+    queries, so version negotiation treats them as reads: a (major, minor)
+    mismatch warns once instead of hard-failing. Without the qatlas package
+    (standalone ``qatlas-search`` usage) the plain requests call is kept.
+    """
+    try:
+        from qatlas.client.plugins.base import CliContext
+        from qatlas.client.pluginsupport import server_request
+
+        request_ctx = CliContext(
+            server_base_url=base, token=token or "", request_timeout=timeout
+        )
+        return server_request(request_ctx, "POST", path, json=payload, write=False)
+    except ImportError:
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        return requests.post(
+            f"{base.rstrip('/')}/{path.lstrip('/')}",
+            json=payload,
+            headers=headers,
+            timeout=timeout,
+        )
+
+
+def _run_server(args: argparse.Namespace, ctx: Optional[object] = None) -> int:
+    base, token = _resolve_server(args, ctx)
     if not (base and token):
         print(
             "error: no qatlasd server/token could be resolved. Run "
@@ -224,12 +266,7 @@ def _run_server(args: argparse.Namespace) -> int:
         )
 
     try:
-        resp = requests.post(
-            f"{base.rstrip('/')}/api/search/agentic",
-            json=payload,
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=_SERVER_TIMEOUT,
-        )
+        resp = _server_post(base, token, "/api/search/agentic", payload)
         if resp.status_code == 429:
             data = resp.json()
             usage = data.get("usage") or {}
@@ -379,6 +416,254 @@ def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------
+# `qatlas search survey` — rule-based survey search via qatlasd
+# ---------------------------------------------------------------------------
+
+
+def build_survey_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="qatlas search survey",
+        description=(
+            "Rule-based survey search via qatlasd (/api/search/survey). Rules "
+            "filter retrieved metadata — coverage is post-filter bounded, NOT "
+            "exhaustive over all literature."
+        ),
+    )
+    p.add_argument("goal", help="survey goal (what the survey should cover)")
+    p.add_argument(
+        "--query",
+        dest="queries",
+        action="append",
+        metavar="Q",
+        help="explicit retrieval query (repeatable, max 6; default derives "
+        "from the goal and author rules)",
+    )
+    p.add_argument("--author", dest="authors", action="append", help="author filter (repeatable)")
+    p.add_argument("--venue", dest="venues", action="append", help="venue filter (repeatable)")
+    p.add_argument("--year-from", type=int, default=None, help="publication year lower bound (1600-2100)")
+    p.add_argument("--year-to", type=int, default=None, help="publication year upper bound (1600-2100)")
+    p.add_argument("--min-citations", type=int, default=None, help="minimum citation count")
+    p.add_argument(
+        "--sort",
+        choices=("relevance", "newest", "citations"),
+        default=None,
+        help="hit ordering over the bounded retrieved set (default: relevance)",
+    )
+    p.add_argument(
+        "--sources",
+        help="comma-separated backend allow-list (default: semantic_scholar,arxiv,openalex)",
+    )
+    p.add_argument("--max-results", type=int, default=25, help="max hits (1-100; default 25)")
+    p.add_argument(
+        "--agent",
+        dest="agentic",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="let the server plan queries with an LLM — consumes agentic daily "
+        "quota (default: on)",
+    )
+    p.add_argument("--top", type=int, default=15, help="hits to show (default 15)")
+    p.add_argument("--json", action="store_true", help="emit the raw server response as JSON")
+    p.add_argument("-v", "--verbose", action="store_true", help="show per-query run details")
+    p.add_argument("--server", help="qatlasd base URL")
+    p.add_argument("--token", help="qatlasd bearer token")
+    return p
+
+
+def _survey_payload(args: argparse.Namespace) -> dict:
+    payload: dict = {
+        "goal": args.goal,
+        "sources": (
+            [s.strip() for s in args.sources.split(",") if s.strip()]
+            if args.sources
+            else ["semantic_scholar", "arxiv", "openalex"]
+        ),
+        "max_results": args.max_results,
+        "agentic": args.agentic,
+    }
+    if args.queries:
+        payload["queries"] = args.queries
+    rules: dict = {}
+    if args.authors:
+        rules["authors"] = args.authors
+    if args.venues:
+        rules["venues"] = args.venues
+    if args.year_from is not None:
+        rules["year_from"] = args.year_from
+    if args.year_to is not None:
+        rules["year_to"] = args.year_to
+    if args.min_citations is not None:
+        rules["min_citations"] = args.min_citations
+    if args.sort:
+        rules["sort"] = args.sort
+    if rules:
+        payload["rules"] = rules
+    return payload
+
+
+def _run_survey_command(argv: list[str], ctx: Optional[object] = None) -> int:
+    args = build_survey_parser().parse_args(argv)
+    if not args.goal.strip():
+        print("error: survey goal must not be blank", file=sys.stderr)
+        return 2
+    if args.queries and len(args.queries) > 6:
+        print(f"error: at most 6 --query values allowed (got {len(args.queries)})", file=sys.stderr)
+        return 2
+    base, token = _resolve_server(args, ctx)
+    if not (base and token):
+        print(
+            "error: no qatlasd server/token could be resolved. Run "
+            "`qatlas auth login` first, or pass --server/--token.",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        resp = _server_post(base, token, "/api/search/survey", _survey_payload(args))
+        if resp.status_code == 429:
+            data = resp.json()
+            usage = data.get("usage") or data.get("metering") or {}
+            print(
+                f"error: {data.get('detail', 'daily limit reached')} "
+                f"(today {usage.get('today', '?')}/{usage.get('limit', '?')})",
+                file=sys.stderr,
+            )
+            return 1
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: survey search failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+
+    coverage = data.get("coverage") or {}
+    print(
+        f"# coverage: filter_mode={coverage.get('filter_mode', '?')} "
+        f"exhaustive={coverage.get('exhaustive', '?')} "
+        f"queries={coverage.get('query_count', '?')} (rules filter retrieved "
+        "metadata; not an exhaustive survey)",
+        file=sys.stderr,
+    )
+    plan = data.get("plan") or {}
+    if args.verbose:
+        for q in plan.get("queries") or []:
+            print(f"# query: {q}", file=sys.stderr)
+        for w in plan.get("warnings") or []:
+            print(f"# plan warning: {w}", file=sys.stderr)
+
+    hits = data.get("hits") or []
+    papers = [
+        Paper(**{k: v for k, v in dict(h).items() if k in Paper.model_fields})
+        for h in hits
+    ]
+    _print_human(papers, args.top)
+
+    metering = data.get("metering") or {}
+    if metering:
+        print(
+            f"# usage today: {metering.get('today', '?')}/{metering.get('limit', '?')}"
+            f"  llm_tokens={(data.get('usage') or {}).get('llm_tokens', 0)}",
+            file=sys.stderr,
+        )
+    errors = data.get("errors") or {}
+    if errors:
+        print(f"# warning: partial failure: {', '.join(sorted(errors))}", file=sys.stderr)
+        if args.verbose:
+            for name, err in errors.items():
+                print(f"#   {name} ERROR: {err}", file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# `qatlas search multi` — per-backend raw search via qatlasd
+# ---------------------------------------------------------------------------
+
+
+def build_multi_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="qatlas search multi",
+        description=(
+            "Per-backend raw search via qatlasd (/api/search/multi): every "
+            "selected backend returns its own hit list in the platform's own "
+            "ordering — no cross-source fusion or scoring. Personal backend "
+            "keys configured on the server are injected automatically."
+        ),
+    )
+    p.add_argument("query", help='search query (use "quotes" for exact phrases)')
+    p.add_argument(
+        "--sources",
+        help="comma-separated backend allow-list (e.g. arxiv,openalex,wikipedia); "
+        "default is the server-side selection",
+    )
+    p.add_argument("--max-results", type=int, default=10, help="max hits per backend (default 10)")
+    p.add_argument("--top", type=int, default=10, help="hits to show per backend (default 10)")
+    p.add_argument("--json", action="store_true", help="emit the raw server response as JSON")
+    p.add_argument("-v", "--verbose", action="store_true", help="show per-backend hit counts")
+    p.add_argument("--server", help="qatlasd base URL")
+    p.add_argument("--token", help="qatlasd bearer token")
+    return p
+
+
+def _run_multi_command(argv: list[str], ctx: Optional[object] = None) -> int:
+    args = build_multi_parser().parse_args(argv)
+    base, token = _resolve_server(args, ctx)
+    if not (base and token):
+        print(
+            "error: no qatlasd server/token could be resolved. Run "
+            "`qatlas auth login` first, or pass --server/--token.",
+            file=sys.stderr,
+        )
+        return 2
+
+    payload: dict = {"text": args.query, "max_results": args.max_results}
+    if args.sources:
+        payload["sources"] = [s.strip() for s in args.sources.split(",") if s.strip()]
+
+    try:
+        resp = _server_post(base, token, "/api/search/multi", payload)
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: multi search failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
+
+    results = data.get("results") or {}
+    for backend in sorted(results):
+        hits = results[backend] or []
+        print(f"== {backend} ({len(hits)} hits)")
+        for i, h in enumerate(hits[: args.top], 1):
+            ident = h.get("doi") or h.get("arxiv_id") or ""
+            cites = "?" if h.get("citations") is None else str(h.get("citations"))
+            year = h.get("year") or "----"
+            print(f"{i:>3}. [{year}] {h.get('title') or '(no title)'}")
+            line = f"      citations={cites}"
+            if ident:
+                line += f"  {ident}"
+            if h.get("paper_id"):
+                line += f"  paper_id={h['paper_id']}"
+            print(line)
+        print()
+
+    errors = data.get("errors") or {}
+    if errors:
+        print(f"# warning: backend failures: {', '.join(sorted(errors))}", file=sys.stderr)
+        if args.verbose:
+            for name, err in errors.items():
+                print(f"#   {name} ERROR: {err}", file=sys.stderr)
+    if args.verbose:
+        for backend, hits in sorted(results.items()):
+            print(f"#   {backend}: {len(hits or [])} hits", file=sys.stderr)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="qatlas-search",
@@ -427,9 +712,18 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, ctx: Optional[object] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Subcommands (mounted under `qatlas search ...` when installed as the
+    # qatlas CLI plugin). The bare `qatlas search "query"` form stays the
+    # default agentic path for backward compatibility.
+    if argv and argv[0] == "survey":
+        return _run_survey_command(argv[1:], ctx)
+    if argv and argv[0] == "multi":
+        return _run_multi_command(argv[1:], ctx)
+
     as_of_year = date.today().year
-    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    args = build_parser().parse_args(argv)
     args.as_of_year = as_of_year
     if args.list_scoring_capabilities:
         print(json.dumps(capabilities(), ensure_ascii=False, indent=2))
@@ -449,7 +743,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.direct:
             return _run_direct(args, settings)
-        return _run_server(args)
+        return _run_server(args, ctx)
     except (ScorerError, _CLIError) as exc:
         print(json.dumps({"detail": exc.detail}, ensure_ascii=False), file=sys.stderr)
         return 2 if isinstance(exc, _CLIError) else 1

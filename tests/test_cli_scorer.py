@@ -330,7 +330,7 @@ def test_default_json_and_top_zero_unchanged(backend, capsys):
 
 
 def test_server_auto_keeps_original_warning(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "_resolve_server", lambda args: ("https://local.invalid", "local-token"))
+    monkeypatch.setattr(cli, "_resolve_server", lambda args, ctx=None: ("https://local.invalid", "local-token"))
     response = Mock()
     response.status_code = 200
     response.json.return_value = {"results": []}

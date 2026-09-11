@@ -279,13 +279,29 @@ uv run uvicorn qatlas_search.service.app:app --port 8600
 
 `qatlas-search` 默认是 **server 模式**：POST 到 qatlasd 的
 `/api/search/agentic`（由 qatlasd 代理到本服务）。server/token 解析顺序：
-`--server`/`--token` flag → qatlas 客户端 auth（`qatlas auth login`，惰性 import，
+`--server`/`--token` flag → 插件 `CliContext`（作为 `qatlas search` 挂载时，
+协议 v2）→ qatlas 客户端 auth（`qatlas auth login`，惰性 import，
 没装 qatlas 也不报错）→ `~/.config/qatlas/config.yaml` 顶层 `server_url`/`token`。
+HTTP 调用优先走 qatlas 客户端的 `pluginsupport` 公共层（PAT 注入、
+版本协商头、TLS 选项）。
 
 ```bash
 qatlas-search "surface code threshold"            # server 模式，默认带 agent 总结
 qatlas-search "VQE ansatz" --no-agent --max-results 5
 qatlas-search --list-tools                        # 列出 backend 及本地可用性
+```
+
+### survey / multi 子命令（均走 qatlasd）
+
+```bash
+# 规则化综述检索（POST /api/search/survey）：覆盖为 post-filter bounded
+qatlas search survey "topological qubits" \
+  --author "Felix von Oppenheim" --year-from 2020 --min-citations 50
+qatlas search survey "surface codes" --query "surface code threshold" \
+  --query "mbqec" --sort citations --json
+
+# 逐平台原始结果（POST /api/search/multi）：各平台自身排序，无融合
+qatlas search multi "quantum error correction" --sources arxiv,openalex
 ```
 
 ### --direct 模式

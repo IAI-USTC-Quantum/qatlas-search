@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) during pre-1.0 development.
 
+## Unreleased
+
+### Feat
+
+- **CLI `survey` 子命令**：`qatlas search survey GOAL [--query …×6] [--author/--venue/--year-from/--year-to/--min-citations/--sort] [--sources] [--no-agent]`——经 qatlasd 的 `POST /api/search/survey` 做规则化综述检索，人类输出显式标注 post-filter bounded 覆盖声明与 agentic 用量。
+- **CLI `multi` 子命令**：`qatlas search multi QUERY [--sources a,b]`——经 qatlasd 的 `POST /api/search/multi` 取逐平台原始命中（无融合），个人 backend key 由服务端注入。
+- **插件协议 v2 迁移**：`qatlas search` 挂载 handler 改用 `(ctx, argv)` 签名；server 模式的 URL/token 解析与 HTTP 调用优先走 qatlas 客户端的 `pluginsupport` 公共层（PAT 注入、版本协商头、TLS 选项），qatlas 包缺席时保留原有独立解析回退。搜索为查询语义，版本不匹配只警告不硬失败。
+
 ## v0.7.0 (2026-09-09)
 
 ### Feat
