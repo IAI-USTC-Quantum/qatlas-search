@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+## v0.8.1 (2026-09-12)
+
+### Docs
+
+- **CLI help 增强**：`qatlas search`（及 `survey` / `multi` 子命令）的 `--help` 增加 epilog——四种调用形态（agentic / `--direct` / `survey` / `multi`）、示例、认证说明与文档站链接（此前 `--help` 完全不提示 survey / multi 子命令）；`prog` 随挂载方式自适应（插件 `qatlas search` vs 独立 `qatlas-search`）。
+
+### Fix
+
+- `__version__` 与根 `VERSION` 文件同步（0.8.0 bump 时漏改，`test_version_exposed` 失败）。
+
+## v0.8.0 (2026-09-12)
+
 ### Feat
 
 - **CLI `survey` 子命令**：`qatlas search survey GOAL [--query …×6] [--author/--venue/--year-from/--year-to/--min-citations/--sort] [--sources] [--no-agent]`——经 qatlasd 的 `POST /api/search/survey` 做规则化综述检索，人类输出显式标注 post-filter bounded 覆盖声明与 agentic 用量。
