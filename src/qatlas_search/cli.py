@@ -421,13 +421,32 @@ def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
 # ---------------------------------------------------------------------------
 
 
-def build_survey_parser() -> argparse.ArgumentParser:
+_DOCS_URL = "https://qatlas.hfnl.app.chenzhaoyun.com/doc/guide/cli.html"
+
+
+def build_survey_parser(prog: str = "qatlas search survey") -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="qatlas search survey",
+        prog=prog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Rule-based survey search via qatlasd (/api/search/survey). Rules "
             "filter retrieved metadata — coverage is post-filter bounded, NOT "
             "exhaustive over all literature."
+        ),
+        epilog=(
+            "examples:\n"
+            '  qatlas search survey "topological qubits" \\\n'
+            '      --author "Felix von Oppenheim" --year-from 2020 --min-citations 50\n'
+            '  qatlas search survey "surface codes" --query "surface code threshold" \\\n'
+            "      --query mbqec --sort citations --json\n"
+            "\n"
+            "notes:\n"
+            "  - identity hits are anchored in the paper registry;\n"
+            "  - --agent (default on) lets the server plan queries with an LLM\n"
+            "    and consumes the per-user agentic daily quota;\n"
+            "  - requires a qatlasd PAT with papers:read (qatlas auth login).\n"
+            "\n"
+            f"documentation: {_DOCS_URL}"
         ),
     )
     p.add_argument("goal", help="survey goal (what the survey should cover)")
@@ -503,7 +522,8 @@ def _survey_payload(args: argparse.Namespace) -> dict:
 
 
 def _run_survey_command(argv: list[str], ctx: Optional[object] = None) -> int:
-    args = build_survey_parser().parse_args(argv)
+    prog = "qatlas search survey" if ctx is not None else "qatlas-search survey"
+    args = build_survey_parser(prog).parse_args(argv)
     if not args.goal.strip():
         print("error: survey goal must not be blank", file=sys.stderr)
         return 2
@@ -583,14 +603,29 @@ def _run_survey_command(argv: list[str], ctx: Optional[object] = None) -> int:
 # ---------------------------------------------------------------------------
 
 
-def build_multi_parser() -> argparse.ArgumentParser:
+def build_multi_parser(prog: str = "qatlas search multi") -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="qatlas search multi",
+        prog=prog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
             "Per-backend raw search via qatlasd (/api/search/multi): every "
             "selected backend returns its own hit list in the platform's own "
             "ordering — no cross-source fusion or scoring. Personal backend "
             "keys configured on the server are injected automatically."
+        ),
+        epilog=(
+            "examples:\n"
+            '  qatlas search multi "quantum error correction" --sources arxiv,openalex\n'
+            '  qatlas search multi "fault tolerance" --sources semantic_scholar,wikipedia --json\n'
+            "\n"
+            "notes:\n"
+            "  - available backends: qatlas search --list-tools (server mode\n"
+            "    shows live availability + your configured keys);\n"
+            "  - key-requiring backends (CORE, NASA ADS, IEEE, Scopus, ...) use\n"
+            "    the personal keys saved in your qatlasd dashboard;\n"
+            "  - requires a qatlasd PAT with papers:read (qatlas auth login).\n"
+            "\n"
+            f"documentation: {_DOCS_URL}"
         ),
     )
     p.add_argument("query", help='search query (use "quotes" for exact phrases)')
@@ -609,7 +644,8 @@ def build_multi_parser() -> argparse.ArgumentParser:
 
 
 def _run_multi_command(argv: list[str], ctx: Optional[object] = None) -> int:
-    args = build_multi_parser().parse_args(argv)
+    prog = "qatlas search multi" if ctx is not None else "qatlas-search multi"
+    args = build_multi_parser(prog).parse_args(argv)
     base, token = _resolve_server(args, ctx)
     if not (base and token):
         print(
@@ -664,10 +700,41 @@ def _run_multi_command(argv: list[str], ctx: Optional[object] = None) -> int:
     return 0
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(prog: str = "qatlas-search") -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="qatlas-search",
-        description="Multi-source academic paper search for QuantumAtlas.",
+        prog=prog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description=(
+            "Multi-source academic paper search for QuantumAtlas: one query is "
+            "fanned out to arXiv / OpenAlex / Semantic Scholar / Crossref / "
+            "PubMed / Europe PMC / DBLP / DOAJ / OpenAIRE / the qatlasd catalog "
+            "(plus optional web and key-requiring backends), then fused into a "
+            "single ranked list."
+        ),
+        epilog=(
+            "modes (this parser covers the first two; the rest are subcommands):\n"
+            "  qatlas search QUERY            agentic search via qatlasd (default):\n"
+            "                                 fused hits + optional LLM conclusion,\n"
+            "                                 metered against the per-user daily quota\n"
+            "  qatlas search QUERY --direct   run the fan-out locally with your own\n"
+            "                                 backend keys (no server, no metering)\n"
+            "  qatlas search survey GOAL      rule-based survey search (author /\n"
+            "                                 venue / year / citation filters)\n"
+            "  qatlas search multi QUERY      per-backend raw results in each\n"
+            "                                 platform's own ordering (no fusion)\n"
+            "\n"
+            "examples:\n"
+            '  qatlas search "surface code threshold"\n'
+            '  qatlas search "quantum error correction" --json --top 20\n'
+            '  qatlas search "graph neural networks" --direct --tools arxiv,openalex,crossref\n'
+            "  qatlas search --list-tools          # backend catalog (server mode: live)\n"
+            "\n"
+            "authentication (server mode):\n"
+            "  server URL + PAT come from the qatlas client (qatlas auth login);\n"
+            "  --server / --token override per call. papers:read scope required.\n"
+            "\n"
+            f"documentation: {_DOCS_URL}"
+        ),
     )
     p.add_argument("query", nargs="?", help='Search query (use "quotes" for exact phrases)')
     p.add_argument("--version", action="version", version=f"qatlas-search {__version__}")
@@ -717,13 +784,14 @@ def main(argv: list[str] | None = None, ctx: Optional[object] = None) -> int:
     # Subcommands (mounted under `qatlas search ...` when installed as the
     # qatlas CLI plugin). The bare `qatlas search "query"` form stays the
     # default agentic path for backward compatibility.
+    prog = "qatlas search" if ctx is not None else "qatlas-search"
     if argv and argv[0] == "survey":
         return _run_survey_command(argv[1:], ctx)
     if argv and argv[0] == "multi":
         return _run_multi_command(argv[1:], ctx)
 
     as_of_year = date.today().year
-    args = build_parser().parse_args(argv)
+    args = build_parser(prog).parse_args(argv)
     args.as_of_year = as_of_year
     if args.list_scoring_capabilities:
         print(json.dumps(capabilities(), ensure_ascii=False, indent=2))
