@@ -1,6 +1,6 @@
 # Survey 检索与 Scorer 的整合边界
 
-本文件说明远程 v0.6.0 survey 与本地可编程 Scorer 合入后的接口边界。本整合不增加 survey 的 DSL 支持，也不改变既有检索/评分规则。
+本文件说明 survey 与可编程 Scorer 共存时的接口边界。survey 不支持 Scorer DSL；两者保留各自的检索与评分规则。
 
 ## 两个入口各自做什么
 
@@ -38,7 +38,7 @@
 - agentic=true且LLM配置齐全时，可扩展查询并建议有界权重；显式规则不能被LLM修改。
 - api_keys由可信调用方注入并在handler中裁剪，不回显在plan中，也不在SurveyRequest的repr中展示。
 
-响应保留远程的plan、usage、hits、queries、errors、coverage；没有新增scorer元数据或score_explanation。
+响应包含plan、usage、hits、queries、errors、coverage；不包含scorer元数据或score_explanation。
 
 ## 不支持的参数必须显式拒绝
 
@@ -62,7 +62,7 @@ survey请求的**顶层**不得出现以下字段，即使值为null或false：
 
 错误在规划、LLM和backend调用之前产生，不会忽略程序后执行默认排序。
 
-需要自定义评分时使用 `/v1/search`，详见 [Scorer 使用指南](scorers.md)。其他普通未知字段仍按原SurveyRequest的兼容策略忽略；本补丁不把整个survey模型改成extra=forbid。
+需要自定义评分时使用 `/v1/search`，详见 [Scorer 使用指南](scorers.md)。其他普通未知字段按SurveyRequest的兼容策略忽略；survey模型并非整体设置为extra=forbid。
 
 ## 请求安全保护
 
@@ -74,7 +74,7 @@ survey请求的**顶层**不得出现以下字段，即使值为null或false：
 4. JSON容器嵌套最多64，在完整JSON解析前检查。
 5. 支持ASGI root_path和尾部斜杠路径；其他非搜索路由行为不变。
 
-令牌未配置时仍沿用项目原来的开放模式。本补丁不是对部署网络、配置加载失败回退等历史问题的全面整改。
+令牌未配置时接口仍开放。上述请求保护不能替代部署网络隔离、令牌配置或配置加载失败时的风险审查。
 
 ### Survey 错误输出
 
@@ -116,7 +116,7 @@ survey请求的**顶层**不得出现以下字段，即使值为null或false：
 
 ## Semantic Scholar 节流的行为变化
 
-远程新增的RequestSlots原样保留：同一S2 Key在一个进程内的请求发起至少间隔1秒，重试、身份查询、默认/auto/scorer、survey和reinject共享同一闸门。匿名调用共用anonymous槽。
+RequestSlots使同一S2 Key在一个进程内的请求发起至少间隔1秒；重试、身份查询、默认/auto/scorer、survey和reinject共享同一闸门。匿名调用共用anonymous槽。
 
 - 空闲Key的首请求不必等待；并非每次固定增加1秒。
 - 闸门等待发生在HTTP请求timeout之外；当前没有总等待deadline，也没有Key槽回收机制。
@@ -124,14 +124,15 @@ survey请求的**顶层**不得出现以下字段，即使值为null或false：
 - 多进程/副本需要外部限流协调或同Key粘性路由。
 - 只选择arxiv、openalex时不会直接进入S2闸门；这个节流不会解决OpenAlex的429。
 
-本次不另加未经评估的超时/容量策略。若生产部署有严格并发或延迟要求，应先单独设计并测试有界等待和槽回收。
+若部署有严格并发或延迟要求，应另行评估并测试有界等待和槽回收，不能仅靠单次HTTP请求timeout推断总延迟上限。
 
 ## 验证与发布
 
-新增 `tests/test_survey_service.py` 验证真实FastAPI/ASGI路径和模拟backend/LLM；既有scorer和远程survey/S2测试一并回归。测试不使用真实外网。
+`tests/test_survey_service.py` 覆盖进程内FastAPI/ASGI路径和模拟backend/LLM；默认测试同时回归scorer、survey及S2行为，不调用真实外部API。从仓库根目录执行：
 
 ```bash
-.venv/bin/python -m pytest -q -p no:cacheprovider
+uv sync --locked --extra dev
+uv run --no-sync --offline python -m pytest -q
 ```
 
-当前整合继承远程0.6.0版本号，同时保留本地Unreleased scorer及安全补丁记录。不覆盖已有0.6.0发布物；代码合并和新版本发布分开处理。qatlasd/网页透传与展示没有在本次改动中修改或验证。
+版本由本仓 `pyproject.toml` 与 Commitizen 流程管理，见 [README：版本与发布开发流程](../README.md#版本与发布开发流程)。不手改VERSION、重写旧tag或覆盖已发布产物。离线测试不证明qatlasd/网页的端到端透传与展示正确；选定版本仍需单独验证调用方兼容性。

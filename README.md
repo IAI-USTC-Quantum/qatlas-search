@@ -141,8 +141,9 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
 - 程序错误明确返回 413/422，**不回退默认**；模式冲突返回 400。
 - 搜索请求体限 64 KiB、UTF-8 JSON、容器嵌套 64；scorer 对象限 4 KiB、256 AST 节点、
   深度 32；自定义评分最多 1,000 个合并候选，解释 JSON 列表预算 64 KiB。
-- **当前只支持微服务 HTTP 和 CLI direct**；qatlasd/网页尚未在本次接入，默认 server CLI
-  会拒绝 scorer/file/explain 参数。未实现独立重排、候选导出或自动生成循环。
+- **本仓提供微服务 HTTP 和 CLI direct 入口**；默认 server CLI 会拒绝
+  scorer/file/explain 参数。qatlasd/网页的端到端接入需另行验证；本服务不提供独立重排、
+  候选导出或自动生成循环。
 
 ```bash
 qatlas-search --list-scoring-capabilities
@@ -272,8 +273,8 @@ uv run --no-sync uvicorn qatlas_search.service.app:app --port 8600
 `pyproject.toml` 的 `[project].version` 是唯一版本来源；运行时从已安装发行包的
 `importlib.metadata` 取版本（先 sync / 安装项目，不直接依赖未安装的 `src`）。
 Commitizen 的 uv provider 同步 `pyproject.toml`、`uv.lock`，`version_files` 同步根 `VERSION`。
-本次 0.7.0 → 0.8.1 是对齐已经存在的 v0.8.1 历史，不是新发版；不重写旧 tag / 产物。
-旧 tag 仍指向旧代码 / workflow，新防重发检查不追溯保护旧 run；不要重跑旧版本来应用此次迁移。
+已发布 tag 仍指向其原始代码 / workflow；后续 CI 的防重发检查不会追溯保护旧 run。
+不要通过移动旧 tag、覆盖旧产物或重跑旧版本来应用新的发行流程。
 
 在干净且同步的默认分支 **master** 上，先预览：
 
@@ -297,6 +298,20 @@ git push origin master --follow-tags
 并修复，勿盲目重跑。不要裸跑 `cz changelog` 重生成历史。保留完整
 `## vX.Y.Z (YYYY-MM-DD)` 标题与非空正文；预发布使用规范 PEP 440（如 `0.9.0rc1` /
 `0.9.0.dev1`，不使用 epoch/local），转正需审查是否汇总了预发布的重要说明。
+
+预发布使用下面的 RC 路径**代替**上面的正式 bump，不能依次执行两套流程：
+
+```bash
+uv run --locked --extra dev cz bump --prerelease rc --dry-run
+# 核对推导出的完整版本与发版授权一致后，才执行并推送：
+uv run --locked --extra dev cz bump --prerelease rc
+git push origin master --follow-tags
+```
+
+预发布也会真实创建版本提交、tag 并触发镜像上传，不是模拟测试。发布后需检查
+Actions 中的测试、镜像与 Release jobs，并核对 GHCR tag / digest、Release 正文及
+预发布标记。下载或部署时从 [Releases](https://github.com/IAI-USTC-Quantum/qatlas-search/releases)
+选择已验证的完整 tag；RC 需显式选择用于测试，不视为稳定版推荐或生产部署授权。
 
 ### 新增 backend（开发者必读）
 
@@ -364,15 +379,18 @@ master push / PR / `v*` tag / 手动运行均先跑锁内 Ruff 和默认离线�
 镜像仅写 `ghcr.io/iai-ustc-quantum/qatlas-search:v版本`，不写裸版本或 `latest`，
 保留 linux/amd64 + linux/arm64、QEMU、provenance / SBOM 和 GitHub attestation
 （私有仓功能权限不足时 attestation 仍为 best-effort）。镜像先于 GitHub Release。
-部署机只 pull 不 build：
+获得部署授权后，部署机只 pull 不 build。将下面占位值替换为 Release 页面中
+已经核对过的完整 tag（包含 `v`），不要照抄历史示例或使用 `latest`：
 
 ```bash
 cp deploy/docker-compose.example.yaml deploy/docker-compose.yaml
-# 显式 pin 版本（勿用 latest，保证可回滚）
-export QATLAS_SEARCH_VERSION=v0.1.0
+export QATLAS_SEARCH_VERSION='v<已验证的版本号>'
 docker compose -f deploy/docker-compose.yaml pull
 docker compose -f deploy/docker-compose.yaml up -d
 ```
+
+固定 tag 并记录镜像 digest 有助于定位产物，但不保证可回滚。回滚还取决于旧镜像
+可获取、配置/数据变更兼容以及实际回滚验证；固定版本也不能代替跨服务兼容性测试。
 
 新版本遵循上面的 Commitizen 流程，不能手改 VERSION 再随手打 tag。
 CI 在真实认证后查询 GHCR：仅标准“manifest/name 不存在”响应允许首次 build/push；
@@ -389,7 +407,7 @@ CI 在真实认证后查询 GHCR：仅标准“manifest/name 不存在”响应�
 
 示例 compose 把服务接入外部 `shared-infra` 网络，**不做 ports 映射**（只允许
 网络内访问，流量一律经 qatlasd 进入），并以只读方式挂载
-`~/.qatlas/config.yaml` 到 `/etc/qatlas-search/config.yaml`。
+本服务独立的 `~/.qatlas/search.yaml` 到 `/etc/qatlas-search/config.yaml`。
 
 本地开发时仍可以 `docker build -t qatlas-search:local .` 自建镜像，但这不是
 发布路径——线上只允许来自 GHCR 的镜像。Docker 用 uv 0.11.30 按 `uv.lock` 安装
@@ -447,8 +465,9 @@ concurrent requests sharing a key. Other providers, including OpenAlex, do not u
 this gate.
 
 Public clients use qatlasd `/api/search/survey`. Its agentic mode uses the existing
-per-user daily quota and token accounting. Deploy this service before upgrading
-qatlasd; old routes remain compatible.
+per-user daily quota and token accounting. Verify the chosen service and gateway
+versions together, including existing routes; publishing a service release does
+not establish end-to-end compatibility or authorize a deployment.
 
 Author rules normalize name strings (including hyphens/Unicode); they are not
 ORCID/author-ID disambiguation. Likewise, a journal name may require explicit

@@ -1,6 +1,6 @@
 # 可编程 Scorer 使用指南
 
-> 本能力供本微服务 HTTP 与 CLI `--direct` 使用。当前实现没有新增依赖、服务端 LLM 程序生成、独立 `/v1/rank` 或候选导出，也没有改动 qatlasd/网页。
+> 本能力供本微服务 HTTP 与 CLI `--direct` 使用；不提供服务端 LLM 程序生成、独立 `/v1/rank` 或候选导出。qatlasd/网页的端到端接入需另行验证。
 
 ## 1. 三种排序入口
 
@@ -195,9 +195,12 @@ scorer错误返回安全detail对象（code/message/field/可选position/candida
 
 ## 8. 离线测试与性能复测
 
+从仓库根目录使用锁内开发依赖：
+
 ```bash
-.venv/bin/python -m pytest -q -p no:cacheprovider
-.venv/bin/python scripts/benchmark_scorers.py --repeats 5
+uv sync --locked --extra dev
+uv run --no-sync --offline python -m pytest -q
+uv run --no-sync --offline python scripts/benchmark_scorers.py --repeats 5
 ```
 
 测试使用固定论文和模拟数据源，不需要服务配置或外网。覆盖原有路径、自定义语言攻击输入、
@@ -209,12 +212,14 @@ CLI/HTTP结果一致性、短路/缺失、程序与请求预算、解释、身�
 
 ## 9. 接入边界
 
-远程 v0.6.0 的 `/v1/survey-search` 已与本功能共存，但它不是 scorer 入口。该端点显式拒绝
+`/v1/survey-search` 与本功能共存，但它不是 scorer 入口。该端点显式拒绝
 顶层 ranking/scorer/explain（含null/false），不自动执行或生成评分程序。它与 `/v1/search`
 共享请求体及预鉴权保护，其他规划/过滤/输出仍是独立协议，详见 [Survey 整合指南](survey-search.md)。
 
-- 本版只验证微服务HTTP（进程内TestClient）与CLI direct；没有启动服务或验证真实第三方API。
-- qatlasd/前端尚未在本次修改中对接；发布到该链路前需检查请求透传、新ranking.source、自定义负分/大于1的分数和解释字段。
+- 默认离线测试覆盖微服务HTTP（进程内TestClient）与CLI direct；不代表真实服务或第三方API已通过集成验证。
+- 接入qatlasd/前端链路前需检查请求透传、ranking.source、自定义负分/大于1的分数和解释字段；发布本服务不自动保证该链路兼容。
 - default_tools、服务令牌配置与部署网络假设不变；本功能不是对项目已有配置鉴权风险的全面整改。
 - scorer只能重排已召回候选，不能改变源内召回和二轮白名单。
-- 此版本不提供独立/rank、候选导出或自动优化程序循环。
+- 本服务不提供独立/rank、候选导出或自动优化程序循环。
+
+版本、预发布和失败恢复统一遵循 [README：版本与发布开发流程](../README.md#版本与发布开发流程)，不在功能指南中单独维护另一套发版步骤。
