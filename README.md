@@ -416,6 +416,20 @@ sync 仅生产依赖并安装该 wheel，运行阶段保留非 root 用户、不
 这不宣称普通 `uv build` 的隔离依赖天然受锁约束；离开该流程时须另行约束构建工具。
 基础 Python / uv 镜像 tag 仍可能被上游更新，锁文件不等于整张镜像逐字节可复现。
 
+### 已发布镜像的只读验证
+
+将 `verify-release.yml` 合入默认分支后，在 Actions 的 **Verify released image** 页面
+选择 master，输入已存在的完整版本 tag；也可执行：
+
+```bash
+gh workflow run verify-release.yml --ref master -f tag='v<已发布版本号>'
+```
+
+该流程只用仓库 `GITHUB_TOKEN` 的包读取权限，拉取 amd64 镜像，校验 index 包含
+linux/amd64 与 linux/arm64，然后按记录的 digest 在断网、只读容器中检查安装包版本。
+结果和 digest 写入 run summary；不会重建/发布镜像或改写 tag/Release。这只是 CPU
+包 metadata smoke，不代表 arm64 运行、真实搜索 API、GPU 或端到端兼容性测试通过。
+
 ## 测试
 
 ```bash
