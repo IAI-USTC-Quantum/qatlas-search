@@ -40,3 +40,7 @@ Sphinx 暂固定 8.2.3，以避开 9.1.0 已确认的中文搜索回归；不对
 ```bash
 uv pip compile --no-config --python-version 3.12 --generate-hashes docs/requirements.in -o docs/requirements.txt
 ```
+
+## 开发与发版
+
+本地开发、接口与完整发版步骤见 [项目概览](docs/overview.md)。版本由 Commitizen 同步 `pyproject.toml` / `VERSION`（PEP 440）；授权后 `cz bump` 并推送 tag，CI 发 GHCR 镜像与 GitHub Release，不发 PyPI。本仓不用 GoReleaser。
