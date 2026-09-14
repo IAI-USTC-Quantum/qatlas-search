@@ -1,106 +1,81 @@
-name: Tag and publish release
+name: CI and release
 
-# Trigger surface — same pattern as the main QuantumAtlas repo:
-#   - workflow_dispatch    — manual re-run from the Actions tab.
-#   - push tags v*.*.*    — the operator tags locally and pushes; that is
-#                           the ONLY thing that fires a release.
 on:
-  workflow_dispatch:
   push:
-    tags:
-      - 'v*.*.*'
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
 
-# Top-level permissions are read-only; each job opts in to what it needs.
 permissions:
   contents: read
 
-jobs:
-  # --------------------------------------------------------------------
-  # 1. prep — parse the version from the just-pushed tag, sanity-check it
-  #    matches the root VERSION file (single source of truth), and emit
-  #    it for downstream jobs.
-  # --------------------------------------------------------------------
-  prep:
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      tag: ${{ steps.version.outputs.tag }}
-      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+# Serialize same-ref publication, including dispatch and whole-run retries.
+# Never cancel a job halfway through publishing an artifact.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
+env:
+  UV_VERSION: '0.11.30'
+  UV_NO_CONFIG: '1'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
         with:
-          # Checkout the tag (not master) so we build the exact code the
-          # tag points at.
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-          fetch-tags: true
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+      - run: uv sync --locked --extra dev
+      - run: uv run --no-sync --offline ruff check .
+      - run: uv run --no-sync --offline python -m pytest
 
-      - name: Resolve and validate release version
-        id: version
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"          # e.g. "v0.1.0"
-          VERSION="${TAG#v}"
-
-          # Cross-check: the root VERSION file must match the tag. The
-          # release flow is: edit VERSION, commit, `git tag v<version>`,
-          # push the tag. A mismatch means a hand-typed tag or a forgotten
-          # VERSION commit.
-          VERSION_FILE="$(tr -d '[:space:]' < VERSION)"
-          if [ "$VERSION" != "$VERSION_FILE" ]; then
-            echo "tag $TAG (version=$VERSION) does not match VERSION file ($VERSION_FILE)" >&2
-            exit 1
-          fi
-
-          IS_PRERELEASE="false"
-          case "$VERSION" in
-            *a*|*b*|*rc*|*alpha*|*beta*|*pre*|*-*) IS_PRERELEASE="true" ;;
-          esac
-
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "tag=$TAG" >> $GITHUB_OUTPUT
-          echo "is_prerelease=$IS_PRERELEASE" >> $GITHUB_OUTPUT
-          echo "Resolved tag=$TAG version=$VERSION is_prerelease=$IS_PRERELEASE"
-
-  # --------------------------------------------------------------------
-  # 2. docker-image — build & push the multi-arch container image to
-  #    ghcr.io/iai-ustc-quantum/qatlas-search and attest its provenance.
-  #
-  #    This is the primary (only) artifact: deploy hosts pull the image
-  #    via docker-compose (see the main repo's deploy/docker-compose.yml,
-  #    ${QATLAS_SEARCH_VERSION}) — they never `docker build` locally.
-  # --------------------------------------------------------------------
   docker-image:
+    if: github.ref_type == 'tag'
+    needs: test
     runs-on: ubuntu-latest
-    needs: prep
     permissions:
       contents: read
-      packages: write       # ghcr.io push
-      id-token: write       # SLSA attestation OIDC
+      packages: write
+      id-token: write       # SLSA attestation OIDC, not PyPI
       attestations: write
-
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
         with:
-          ref: ${{ github.ref }}
-
-      # QEMU lets us cross-build linux/arm64 from amd64 runners.
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+      - run: uv sync --locked --extra dev
+      # Validate and preserve notes BEFORE any registry mutation.
+      - name: Validate release metadata and notes
+        id: meta
+        run: uv run --no-sync --offline python scripts/release_metadata.py --notes RELEASE_NOTES.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes-${{ github.run_attempt }}
+          path: RELEASE_NOTES.md
+          if-no-files-found: error
+      - run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
-          # GITHUB_TOKEN can push ghcr images for this repo when
-          # `permissions: packages: write` is set above.
           password: ${{ secrets.GITHUB_TOKEN }}
-
+      - name: Refuse existing or unconfirmed registry tags
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: uv run --no-sync --offline python scripts/registry_preflight.py
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
       - name: Build and push multi-arch image
         id: build
         uses: docker/build-push-action@v6
@@ -109,88 +84,45 @@ jobs:
           file: ./Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          build-args: |
-            VERSION=${{ needs.prep.outputs.version }}
-          # Three tags so consumers can pin at three granularities:
-          # exact version (vX.Y.Z), bare version without 'v', latest.
-          tags: |
-            ghcr.io/iai-ustc-quantum/qatlas-search:${{ needs.prep.outputs.tag }}
-            ghcr.io/iai-ustc-quantum/qatlas-search:${{ needs.prep.outputs.version }}
-            ghcr.io/iai-ustc-quantum/qatlas-search:latest
+          tags: ${{ env.IMAGE }}:${{ steps.meta.outputs.tag }}
+          labels: org.opencontainers.image.version=${{ steps.meta.outputs.version }}
           provenance: true
           sbom: true
-
-      # SLSA build provenance for the image:
-      #
-      #   gh attestation verify oci://ghcr.io/iai-ustc-quantum/qatlas-search:<tag> \
-      #     --repo IAI-USTC-Quantum/qatlas-search
-      #
-      # continue-on-error: attestations on PRIVATE repos require a paid
-      # org feature; while this repo is private the step fails with
-      # "Feature not available" — that must not fail the release (the
-      # image is already pushed at this point). If the org plan is
-      # upgraded or the repo goes public, the step starts passing on its
-      # own.
+      # Preserve the existing private-repository limitation: image publication
+      # remains successful if the account cannot use GitHub attestations.
       - name: Attest image build provenance
         uses: actions/attest-build-provenance@v3
         continue-on-error: true
         with:
-          subject-name: ghcr.io/iai-ustc-quantum/qatlas-search
+          subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-  # --------------------------------------------------------------------
-  # 3. create-release — GitHub Release. Uses CHANGELOG.md when present
-  #    (same awk extraction as the main repo), otherwise generated notes.
-  # --------------------------------------------------------------------
+  # A failed Release can be retried with "Re-run failed jobs" without rebuilding
+  # its successful upstream image. Whole-run retries stop at registry preflight.
   create-release:
+    if: github.ref_type == 'tag'
+    needs: [test, docker-image]
     runs-on: ubuntu-latest
-    needs: [prep, docker-image]
     permissions:
-      contents: write       # create the release
-
+      contents: write
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
         with:
-          ref: ${{ github.ref }}
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Extract latest changelog
-        run: |
-          VERSION="${{ needs.prep.outputs.version }}"
-
-          if [ -f CHANGELOG.md ]; then
-            awk -v version="$VERSION" '
-            BEGIN { found=0; content="" }
-            /^## / {
-              if (found) exit
-              if ($0 ~ version) {
-                found=1
-                content = content $0 "\n"
-                next
-              }
-              next
-            }
-            found && /^## / { exit }
-            found { content = content $0 "\n" }
-            END { print content }
-            ' CHANGELOG.md > /tmp/changelog.txt
-          else
-            echo "Version $VERSION" > /tmp/changelog.txt
-          fi
-
-          if [ ! -s /tmp/changelog.txt ]; then
-            echo "Version $VERSION" > /tmp/changelog.txt
-          fi
-
+          version: ${{ env.UV_VERSION }}
+          python-version: '3.12'
+      - run: uv sync --locked --extra dev
+      # Re-read identical tag content, avoiding artifact-attempt naming on retry.
+      - name: Validate release metadata and notes
+        id: meta
+        run: uv run --no-sync --offline python scripts/release_metadata.py --notes RELEASE_NOTES.md
       - name: Create Release
         uses: softprops/action-gh-release@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ needs.prep.outputs.tag }}
-          body_path: /tmp/changelog.txt
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: qatlas-search ${{ steps.meta.outputs.tag }}
+          body_path: RELEASE_NOTES.md
           draft: false
-          prerelease: ${{ needs.prep.outputs.is_prerelease == 'true' }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true

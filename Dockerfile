@@ -1,16 +1,29 @@
-FROM python:3.12-slim
+FROM ghcr.io/astral-sh/uv:0.11.30 AS uv
+FROM python:3.12-slim AS builder
 
-ENV PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
-
+COPY --from=uv /uv /usr/local/bin/uv
+ENV UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_NO_CONFIG=1
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml uv.lock README.md ./
 COPY src ./src
-RUN pip install .
+# Lock the build backend AND its transitive dependencies in a separate group.
+# No isolated build may silently resolve newer tools. The second sync removes
+# build tools; the current project's wheel is installed without re-resolving deps.
+RUN uv sync --locked --only-group build --no-install-project && \
+    uv build --no-build-isolation --offline --wheel --python /app/.venv/bin/python --out-dir /dist && \
+    uv sync --locked --no-default-groups --no-dev --no-install-project && \
+    uv pip install --python /app/.venv/bin/python --no-deps --offline /dist/*.whl
 
-# Run as an unprivileged user; config is mounted read-only at
-# /etc/qatlas-search/config.yaml (see deploy/docker-compose.example.yaml).
+FROM python:3.12-slim
+ENV PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH"
+WORKDIR /app
+COPY --from=builder /app/.venv /app/.venv
+
+# Config is mounted read-only at /etc/qatlas-search/config.yaml.
 RUN useradd --create-home --uid 10001 qatlas
 USER qatlas
 

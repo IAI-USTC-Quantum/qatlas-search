@@ -1,6 +1,6 @@
 [project]
 name = "qatlas-search"
-version = "0.7.0"
+version = "0.8.1"
 description = "Agentic multi-source academic search microservice for QuantumAtlas"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,6 +27,25 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
     "httpx>=0.27",  # fastapi.testclient.TestClient transport
+    "commitizen>=4.16.4,<5",
+    "ruff",
+    "packaging",
+]
+
+# uv.lock also records the complete build-tool dependency graph. Docker builds
+# with this group installed and isolation disabled, then removes build tools.
+[dependency-groups]
+build = ["hatchling>=1.24"]
+
+[tool.commitizen]
+version_provider = "uv"
+tag_format = "v$version"
+annotated_tag = true
+update_changelog_on_bump = true
+version_files = ["VERSION"]
+pre_bump_hooks = [
+    "uv run --locked --extra dev ruff check .",
+    "uv run --locked --extra dev python -m pytest",
 ]
 
 [project.scripts]
@@ -41,6 +60,13 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/qatlas_search"]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+# Adopt Ruff's baseline correctness checks, not a repository-wide style rewrite.
+select = ["E4", "E7", "E9", "F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

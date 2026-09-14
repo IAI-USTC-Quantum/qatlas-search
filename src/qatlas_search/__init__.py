@@ -36,8 +36,10 @@ Config (see ``config.py``): a standalone YAML ``search:`` section, read from
 
 from __future__ import annotations
 
-__version__ = "0.8.1"
+from importlib.metadata import version
 
 from qatlas_search.models import Paper, SearchQuery
+
+__version__ = version("qatlas-search")
 
 __all__ = ["__version__", "Paper", "SearchQuery"]

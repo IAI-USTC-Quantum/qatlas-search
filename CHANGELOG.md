@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
+### Development / CI
+
+- 统一使用 Commitizen uv provider 管理版本、锁文件、VERSION 和增量 CHANGELOG；pyproject/lock 对齐已存在的 v0.8.1，运行版本改读发行包 metadata，不生成新版本。
+- 增加默认离线 Ruff/pytest、配置隔离与版本/发布回归检查；发布前精确验证 PEP 440、tag、VERSION、lock 与完整非空日志段。
+- GHCR 只推 v版本 tag；认证后 preflight 防止重发，镜像与 Release 分 job 恢复；Docker 使用锁内生产和构建依赖，保留多架构及非 root 运行。
+
 ## v0.8.1 (2026-09-12)
 
 ### Docs

@@ -1,0 +1,10 @@
+# Send only build inputs; never virtualenvs, caches, credentials or Git history.
+*
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!src/**
+**/__pycache__/
+**/*.py[cod]

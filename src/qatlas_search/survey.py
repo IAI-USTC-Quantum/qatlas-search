@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 import unicodedata
 from typing import Literal
 from pydantic import BaseModel, Field, model_validator
@@ -31,9 +30,10 @@ class Rules(BaseModel):
         return self
 
     def matches(self, paper):
-        norm = lambda s: "".join(
-            c for c in unicodedata.normalize("NFKD", s.casefold()) if c.isalnum()
-        )
+        def norm(s):
+            return "".join(
+                c for c in unicodedata.normalize("NFKD", s.casefold()) if c.isalnum()
+            )
         if self.authors and not (
             {norm(a) for a in self.authors} & {norm(a) for a in paper.authors}
         ):

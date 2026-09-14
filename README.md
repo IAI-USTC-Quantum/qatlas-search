@@ -245,16 +245,58 @@ hit 字段与本服务 `/v1/search` 的 hit 一致且 `source` 为 `"rag"`），
 请求的 `sources` 里显式指定。
 
 版本化说明：本服务自 v0.2.0 起提供 `rag` backend，并要求 qatlas-rag
-侧实施上述 `/v1/retrieve` 接口协议；qatlas-rag 独立版本化、独立部署，升级任一方
-时只需保持该接口协议不变。
+侧实施上述 `/v1/retrieve` 接口协议。各仓独立版本化、独立部署；本仓没有声明支持的
+qatlasd / qatlas-rag 软件版本范围，也没有业务调用前的软件版本兼容握手。
+qatlasd 当前只检查本服务的 HTTP 健康状态；固定镜像 tag、健康检查通过或服务端
+版本号相同都不等于兼容性已验证。升级仍需核对 API/语义、调用方测试及实际集成。
 
 ## 本地开发
 
+使用 Python 3.11+（CI / Docker 为 3.12）、uv 0.11.30：
+
 ```bash
-uv sync --extra dev
-uv run pytest -q                 # 默认全离线；真打外网的用例标了 network，需 -m network 显式开启
-uv run uvicorn qatlas_search.service.app:app --port 8600
+uv sync --locked --extra dev
+uv run --no-sync --offline ruff check .
+uv run --no-sync --offline python -m pytest
+uv lock --check
+uv run --no-sync uvicorn qatlas_search.service.app:app --port 8600
 ```
+
+首次 sync 可下载锁内依赖；测试执行默认不联网，不读取个人配置 / netrc。
+真实外部 API 用例必须显式 `uv run --no-sync python -m pytest -m network`。
+轻量 socket guard 保留 mock、TestClient、localhost 与 Unix socket，不是系统网络沙箱，
+不能约束子进程或原生库；新增测试仍应显式 mock 外部调用。
+
+### 版本与发布开发流程
+
+`pyproject.toml` 的 `[project].version` 是唯一版本来源；运行时从已安装发行包的
+`importlib.metadata` 取版本（先 sync / 安装项目，不直接依赖未安装的 `src`）。
+Commitizen 的 uv provider 同步 `pyproject.toml`、`uv.lock`，`version_files` 同步根 `VERSION`。
+本次 0.7.0 → 0.8.1 是对齐已经存在的 v0.8.1 历史，不是新发版；不重写旧 tag / 产物。
+旧 tag 仍指向旧代码 / workflow，新防重发检查不追溯保护旧 run；不要重跑旧版本来应用此次迁移。
+
+在干净且同步的默认分支 **master** 上，先预览：
+
+```bash
+git switch master
+git pull --ff-only
+uv sync --locked --extra dev
+uv run --locked --extra dev cz bump --dry-run
+```
+
+只有获得单独发版授权后才执行：
+
+```bash
+uv run --locked --extra dev cz bump
+git push origin master --follow-tags
+```
+
+日常提交使用 Conventional Commits（`feat:` / `fix:` / `docs:` 等）。`cz bump` 在本地
+增量更新 CHANGELOG、版本与锁文件，跑 Ruff/pytest hook，然后创建版本提交和 annotated
+`v$version` tag；不会自行 push。hook 失败时可能已改文件但尚未 commit/tag：先检查差异
+并修复，勿盲目重跑。不要裸跑 `cz changelog` 重生成历史。保留完整
+`## vX.Y.Z (YYYY-MM-DD)` 标题与非空正文；预发布使用规范 PEP 440（如 `0.9.0rc1` /
+`0.9.0.dev1`，不使用 epoch/local），转正需审查是否汇总了预发布的重要说明。
 
 ### 新增 backend（开发者必读）
 
@@ -316,8 +358,13 @@ qatlas-search --direct '"quantum supremacy" sampling' --tools arxiv,openalex --j
 
 ## 部署
 
-镜像由本仓库的 release 流水线发布到 ghcr（`VERSION` 文件 + `v*.*.*` tag
-触发，见 `.github/workflows/release.yml`），部署机只 pull 不 build：
+镜像由本仓 release 流水线发布到 GHCR（见 `.github/workflows/release.yml`），不发布 PyPI。
+master push / PR / `v*` tag / 手动运行均先跑锁内 Ruff 和默认离线测试；只有 tag ref
+通过测试、精确版本和 CHANGELOG 校验后才发布。手动选择分支只测试。
+镜像仅写 `ghcr.io/iai-ustc-quantum/qatlas-search:v版本`，不写裸版本或 `latest`，
+保留 linux/amd64 + linux/arm64、QEMU、provenance / SBOM 和 GitHub attestation
+（私有仓功能权限不足时 attestation 仍为 best-effort）。镜像先于 GitHub Release。
+部署机只 pull 不 build：
 
 ```bash
 cp deploy/docker-compose.example.yaml deploy/docker-compose.yaml
@@ -327,25 +374,35 @@ docker compose -f deploy/docker-compose.yaml pull
 docker compose -f deploy/docker-compose.yaml up -d
 ```
 
-发布一个新版本：
+新版本遵循上面的 Commitizen 流程，不能手改 VERSION 再随手打 tag。
+CI 在真实认证后查询 GHCR：仅标准“manifest/name 不存在”响应允许首次 build/push；
+已有 tag 会明确停止并给出 digest，网络 / 401 / 5xx / 无法判定均停止，不当成不存在。
+同 ref workflow 串行，但 GHCR 不提供原子 compare-and-push；其他发布者也必须遵守
+不可覆盖约定，不能并发从外部改写同名 tag。
 
-```bash
-echo "X.Y.Z" > VERSION
-git add VERSION && git commit -m "bump: version → X.Y.Z"
-git tag -a vX.Y.Z -m "vX.Y.Z" && git push origin master vX.Y.Z
-```
+**部分产物失败只恢复、不重发**：镜像与 Release 是独立 jobs。镜像成功而 Release
+失败时，在同一次 run 选择 **Re-run failed jobs**，只补 Release，不重建镜像。
+不要选择 Re-run all jobs：整次重跑会被已有 tag 的 preflight 拦住。镜像已存在而 run
+不可恢复时，先核对原始 tag、镜像 digest 与对应 CHANGELOG，只人工补缺失的 Release；
+不要删除/移动 tag、覆盖镜像，或重建同版本冒充原产物。需要改产物则走新的授权版本。
+发布与部署分别授权，发布完成不自动更新生产。
 
 示例 compose 把服务接入外部 `shared-infra` 网络，**不做 ports 映射**（只允许
 网络内访问，流量一律经 qatlasd 进入），并以只读方式挂载
 `~/.qatlas/config.yaml` 到 `/etc/qatlas-search/config.yaml`。
 
 本地开发时仍可以 `docker build -t qatlas-search:local .` 自建镜像，但这不是
-发布路径——线上只允许来自 ghcr 的镜像。
+发布路径——线上只允许来自 GHCR 的镜像。Docker 用 uv 0.11.30 按 `uv.lock` 安装
+build group（hatchling 及传递依赖），禁用隔离构建并离线构建当前项目 wheel；随后
+sync 仅生产依赖并安装该 wheel，运行阶段保留非 root 用户、不带开发/构建工具。
+这不宣称普通 `uv build` 的隔离依赖天然受锁约束；离开该流程时须另行约束构建工具。
+基础 Python / uv 镜像 tag 仍可能被上游更新，锁文件不等于整张镜像逐字节可复现。
 
 ## 测试
 
 ```bash
-uv run pytest -q
+uv sync --locked --extra dev
+uv run --no-sync --offline python -m pytest -q
 ```
 
 离线覆盖：各 backend 的 `_parse`（固定 fixture）、身份查询（arXiv `id_list` /
