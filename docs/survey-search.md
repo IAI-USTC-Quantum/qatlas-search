@@ -135,4 +135,4 @@ uv sync --locked --extra dev
 uv run --no-sync --offline python -m pytest -q
 ```
 
-版本由本仓 `pyproject.toml` 与 Commitizen 流程管理，见 [README：版本与发布开发流程](../README.md#版本与发布开发流程)。不手改VERSION、重写旧tag或覆盖已发布产物。离线测试不证明qatlasd/网页的端到端透传与展示正确；选定版本仍需单独验证调用方兼容性。
+版本由本仓 `pyproject.toml` 与 Commitizen 流程管理，见 [项目概览：版本与发布开发流程](overview.md#版本与发布开发流程)。不手改VERSION、重写旧tag或覆盖已发布产物。离线测试不证明qatlasd/网页的端到端透传与展示正确；选定版本仍需单独验证调用方兼容性。

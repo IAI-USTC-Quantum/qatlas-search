@@ -51,10 +51,10 @@ qatlas-search --list-scoring-capabilities
 
 # 实际检索：读取本地 JSON 程序，直连已选数据源
 qatlas-search --direct "surface code threshold" \
-  --ranking scorer --scorer-file examples/scorers/classic.json --json
+  --ranking scorer --scorer-file docs/examples/scorers/classic.json --json
 
 qatlas-search --direct "surface code threshold" \
-  --ranking scorer --scorer-file examples/scorers/recent.json --explain --json
+  --ranking scorer --scorer-file docs/examples/scorers/recent.json --explain --json
 
 # 原有 LLM 配权重模式仍可使用；需服务 YAML 中配置 agent
 qatlas-search --direct "surface code threshold 最新进展" --ranking auto --json
@@ -222,4 +222,4 @@ CLI/HTTP结果一致性、短路/缺失、程序与请求预算、解释、身�
 - scorer只能重排已召回候选，不能改变源内召回和二轮白名单。
 - 本服务不提供独立/rank、候选导出或自动优化程序循环。
 
-版本、预发布和失败恢复统一遵循 [README：版本与发布开发流程](../README.md#版本与发布开发流程)，不在功能指南中单独维护另一套发版步骤。
+版本、预发布和失败恢复统一遵循 [项目概览：版本与发布开发流程](overview.md#版本与发布开发流程)，不在功能指南中单独维护另一套发版步骤。

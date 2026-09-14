@@ -14,7 +14,7 @@ from qatlas_search.scorers import rank_candidates
     ("annual-rate.json", "surface code threshold classic"),
 ])
 def test_shipped_programs_are_valid_and_express_different_preferences(filename, first_title):
-    path = Path(__file__).resolve().parent.parent / "examples" / "scorers" / filename
+    path = Path(__file__).resolve().parent.parent / "docs" / "examples" / "scorers" / filename
     program = _read_scorer_program(str(path))
     candidates = [
         Paper(title="surface code threshold recent", citations=20, year=2025),
