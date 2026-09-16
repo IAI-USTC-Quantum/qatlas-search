@@ -263,6 +263,8 @@ Scorer 生成需独立开启 `scorer_generation_enabled`，且共享的 `agent_b
 `/v1/admin/manifest` 的 `scoring` section 展示开关、预算及说明，admin 更新验证上述边界并
 拒绝 NaN/Inf；写回 YAML 后需重启，不能热更新并发槽。字段均平铺在 `search:` 下。
 
+DeepSeek 官方 endpoint 的 Scorer 生成自动使用非思考模式：`agent_base_url` 的 URL hostname 经大小写和末尾点规范化后精确匹配 `api.deepseek.com` 时，初稿与 repair 的 JSON 顶层均增加 `thinking: {"type": "disabled"}`，不加 `reasoning_effort`。根地址、`/v1` 及末尾斜杠均支持，**不需改已有 key/model**；非官方 OpenAI-compatible 网关/代理 host 保留默认，即使 model 为 `deepseek-v4-pro` 也不按模型名启用此参数。原 Agentic 总结 payload 不变。依据：[DeepSeek 官方 Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode/)。紧凑生成提示词仍由 capabilities 投影，完整保留可用 features/functions、拒绝/clarification、nullable 与 domain 约束；默认总超时仍为 **30 秒**，预算不变，非思考模式和提示词缩短均不是性能保证。
+
 旧 LLM 总结/配权重路径使用 `requests`；Scorer 生成使用运行时依赖 `httpx` 的异步客户端
 请求 `{base_url}/chat/completions`。均**不依赖** openai / anthropic SDK。
 

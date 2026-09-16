@@ -111,6 +111,10 @@ curl -s http://localhost:8600/v1/scoring/generate \
 
 `scorer_generation_enabled` 默认 `false`，独立于 `agent_enabled`。复用 `agent_base_url`、`agent_api_key`、`agent_model`，三者均须在 `strip()` 后非空；已有嵌套 `agent: {base_url, api_key, model}` 也会映射到这三个字段。仅开启旧 agent 不会开启生成；关闭旧 agent 也不妨碍单独开启生成。HTTP capabilities 增加 `generation_available` 表示上述条件是否满足，不代表上游连通性验证。
 
+使用 DeepSeek 官方 endpoint 时，规则生成会自动采用非思考模式：仅当 `agent_base_url` 的 URL hostname 在大小写与末尾点规范化后**精确等于 `api.deepseek.com`**，每次 completion（含一次 repair）才在请求 JSON 顶层附加 `thinking: {"type": "disabled"}`；不添加 `reasoning_effort`。官方根地址 `https://api.deepseek.com` 与 `/v1` 地址及末尾斜杠均适用，**无需更换已有 API key 或 model**。这不是按模型名字判断：其他 OpenAI-compatible 服务、第三方网关或代理 host 即使使用 `deepseek-v4-pro`，也不附加该字段，保留其默认行为。此调整仅限规则生成，原 Agentic 结果总结（`agent: true`）请求保持不变。参数依据：[DeepSeek 官方 Thinking Mode 文档](https://api-docs.deepseek.com/guides/thinking_mode/)。
+
+生成提示词使用 capabilities 的紧凑投影，仍保留全部可用特征/函数、nullable 与定义域约束，以及拒绝不支持要求和请求 clarification 的安全契约；公开 capabilities 不缩减。
+
 以下字段均平铺于 YAML 的 `search:` 下，不使用嵌套 `scoring:`：
 
 | 字段 | 默认 | 允许范围 / 含义 |
@@ -128,7 +132,7 @@ curl -s http://localhost:8600/v1/scoring/generate \
 ### 有界生成与计量
 
 - 每次生成最多 **2 次模型调用**：一次初稿，只有输出 JSON/schema/DSL 无效时允许**单次 repair**。不对网络错误、不支持要求或 clarification 循环重试；修复不延长总超时，也不另开预算。
-- 默认 **30 秒整次生成总超时**；这是生成处理阶段的期限，不是慢速客户端上传的全链路超时。
+- 默认仍为 **30 秒整次生成总超时**，输出/总 token 及响应字节预算不变；这是生成处理阶段的期限，不是慢速客户端上传的全链路超时。官方非思考模式与提示词缩短不保证在期限内完成，也不是性能或延迟保证。
 - 每次原始上游响应默认最多 **64 KiB**；拒绝压缩响应以避免解压膨胀。抽取的模型文本输出另外固定最多 **16 KiB UTF-8**，并继续受 scorer 4 KiB 及 summary/warnings 限制；这些不是整个 HTTP 成功响应的统一大小限额。
 - 每次调用前，以序列化消息的 UTF-8 字节数加 256 framing 余量，再加本次最大输出 token，进行**byte-based 保守预留**。以累计预留与上游已知累计用量中的较大者检查剩余总预算；修复携带前次输出，也需重新预留，因此即使第一次调用可执行，也可能没有修复预算。
 - 预留用于准入，**不是实际 token 统计**。`usage.llm_tokens` 只累计上游合法报告的 `total_tokens`，缺失时累计已知的 `prompt_tokens` / `completion_tokens`。未报告的未知 token 不得伪计为估算值；返回 0 或部分用量不代表上游没有成本，无法作为精确账单。已知超支返回 413，但不能撤销已经发生的模型调用。
