@@ -1,6 +1,6 @@
 # 可编程 Scorer 使用指南
 
-> 本能力供本微服务 HTTP 与 CLI `--direct` 使用；不提供服务端 LLM 程序生成、独立 `/v1/rank` 或候选导出。qatlasd/网页的端到端接入需另行验证。
+> 程序执行供本微服务 HTTP 与 CLI `--direct` 使用；第一阶段另提供显式 HTTP 自然语言生成接口，默认关闭。不提供独立 `/v1/rank` 或候选导出。qatlasd/网页的端到端接入需另行验证。
 
 ## 1. 三种排序入口
 
@@ -10,7 +10,7 @@
 | `"auto"` | 原线：服务调用配置的 LLM 选择三个权重；失败仍回退默认并记 intent 错误 |
 | `"scorer"` | 执行调用方提交的评分程序，不调用意图 LLM |
 
-`ranking` 是模式，`scorer` 是程序，不是一个权重参数。外部 Agent 可以阅读能力说明后编写程序；服务不会在 scorer 缺省时替它生成程序。
+`ranking` 是模式，`scorer` 是程序，不是一个权重参数。外部 Agent 可以阅读能力说明后编写程序，也可显式调用下文的生成接口；`/v1/search` 不会在 scorer 缺省时替它生成程序。
 
 `agent: true` 仍只表示对最终结果生成总结；可以与 scorer 模式并用。
 
@@ -65,6 +65,81 @@ qatlas-search --direct "surface code threshold 最新进展" --ranking auto --js
 - scorer 模式的 `--json` 使用非缩进格式，防止美化输出扩大解释字节预算；旧默认/auto 输出格式不变。
 - CLI 默认的 server 路径走 qatlasd，其 scorer/file/explain 参数在请求及鉴权解析前明确报不支持。不要用 `--server` 指向本微服务来绕过这一点，两者协议不同。
 - CLI direct 的 `--agent` 不生成总结，沿用旧语义；需要总结用微服务 HTTP。
+
+## 自然语言生成（第一阶段）
+
+`POST /v1/scoring/generate` 只把自然语言要求转换为 `qatlas-expr-v1`，并使用现有编译器检查语法、类型和程序资源限制。它**不检索论文、不执行生成的 scorer、不自动搜索或优化**。检查程序、模型解释与警告后，由调用方把返回的 `scorer` 原样放入现有 `/v1/search` 请求，并指定 `ranking: "scorer"`；生成成功不等于运行时定义域安全或满足全部自然语言语义。
+
+### 请求与响应
+
+请求对象只允许 `query`、`requirements` 两个必填字段；均为严格字符串，原始长度各为 **1..4000 字符**，不允许 null、类型转换或全空白，验证后去除首尾空白。不接受 `api_keys` 等额外字段。整个 UTF-8 JSON 请求体最多 **64 KiB**（含空白及分块传输）；沿用解析前的编码及 JSON 嵌套保护。配置服务令牌时，先检查 Bearer 鉴权再读取请求体。
+
+```bash
+curl -s http://localhost:8600/v1/scoring/generate \
+  -H 'Authorization: Bearer <service_token>' \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"surface code threshold","requirements":"只保留 lexical >= 0.6 的论文，按 log1p 引用数降序，缺失引用数按 0 处理"}'
+```
+
+成功返回 HTTP 200：
+
+| 字段 | 契约 |
+|---|---|
+| `scorer` | 编译通过的规范化程序：`language`、`filter`、`score`；缺省 filter 补 `true` |
+| `summary` | 以 **`Model explanation: `** 开头的模型解释，不是证明或真实执行轨迹；模型正文最多 2000 字符 |
+| `warnings` | 模型警告字符串列表，最多 8 条，每条非空且最多 500 字符 |
+| `scorer_hash` | 与现有编译器一致的规范化程序哈希 |
+| `feature_version` | 当前特征版本 |
+| `usage` | `{"llm_tokens": N}`，本次最多两次 completion 的已知累计 token 用量 |
+
+失败始终使用 `{"detail":{"code":"…","message":"…","field":"…"},"usage":{"llm_tokens":N}}`；`field` 可省略。错误不回显原请求、密钥或原始上游错误。已知用量即使后续修复失败或超时也保留；请求校验、预鉴权和准入拒绝均为 0。
+
+| HTTP | 常见 code / 原因 |
+|---|---|
+| 400 | `request_encoding`：非 UTF-8 JSON 或字面 NUL |
+| 401 | `unauthorized`：缺失或错误令牌 |
+| 413 | `request_too_large`：请求体超限；`token_budget_exceeded`：预留或已报告用量超总预算 |
+| 422 | `invalid_request`、`request_nesting_limit`；`unsupported_requirements`、`clarification`；一次修复后仍非法的 `generation_invalid` |
+| 429 | `rate_limited`：进程内并发槽已满，`Retry-After: 1`，不排队 |
+| 502 | `model_response_too_large`、`model_response_invalid`、`model_error`、`model_unavailable` 或安全兜底 `generation_failed` |
+| 503 | `generation_unavailable`：未开启或共享模型配置不完整 |
+| 504 | `generation_timeout`：整次生成或网络超时 |
+
+作者、期刊等不可用元数据不能转换成现有六特征公式。服务对 `requirements` 中常见作者/期刊/会议/机构/标识符/开放获取/影响因子等关键词**直接 fail closed**，不调用模型；该保守检测可能要求用户改写。对其他不支持或含糊要求，提示词要求模型明确返回 `unsupported_requirements` 或 `clarification`，不得静默丢弃约束或自造特征；用户需修改要求后重新请求。关键词检查和编译都不是完整的自然语言语义验证，仍需人工确认程序，不能把 `summary` 当作保证。
+
+### 启用与配置
+
+`scorer_generation_enabled` 默认 `false`，独立于 `agent_enabled`。复用 `agent_base_url`、`agent_api_key`、`agent_model`，三者均须在 `strip()` 后非空；已有嵌套 `agent: {base_url, api_key, model}` 也会映射到这三个字段。仅开启旧 agent 不会开启生成；关闭旧 agent 也不妨碍单独开启生成。HTTP capabilities 增加 `generation_available` 表示上述条件是否满足，不代表上游连通性验证。
+
+以下字段均平铺于 YAML 的 `search:` 下，不使用嵌套 `scoring:`：
+
+| 字段 | 默认 | 允许范围 / 含义 |
+|---|---|---|
+| `scorer_generation_enabled` | `false` | 布尔值，显式开启生成 |
+| `scorer_generation_max_concurrency` | `2` | 1..32，生成请求并发槽 |
+| `scorer_search_max_concurrency` | `4` | 1..64，**全部** `/v1/search` 请求并发槽 |
+| `scorer_generation_timeout` | `30.0` | 1..120 秒，两次 completion 共用的总超时 |
+| `scorer_generation_max_tokens` | `1024` | 64..4096，**每次 completion 输出** token 上限 |
+| `scorer_generation_total_tokens` | `16384` | 1024..65536，整次生成**总输入 + 输出** token 预算 |
+| `scorer_generation_max_response_bytes` | `65536` | 1024..262144，每次上游原始响应字节上限，默认 64 KiB |
+
+管理页 manifest 的 `scoring` 分组展示这些字段与说明；`PUT /v1/admin/config` 校验同样边界，拒绝 NaN/Inf。修改写回配置后**必须重启服务**，不会热更新预算或并发槽。生成通过运行时依赖 `httpx` 异步请求 OpenAI 兼容 `/chat/completions`，不依赖 OpenAI SDK。
+
+### 有界生成与计量
+
+- 每次生成最多 **2 次模型调用**：一次初稿，只有输出 JSON/schema/DSL 无效时允许**单次 repair**。不对网络错误、不支持要求或 clarification 循环重试；修复不延长总超时，也不另开预算。
+- 默认 **30 秒整次生成总超时**；这是生成处理阶段的期限，不是慢速客户端上传的全链路超时。
+- 每次原始上游响应默认最多 **64 KiB**；拒绝压缩响应以避免解压膨胀。抽取的模型文本输出另外固定最多 **16 KiB UTF-8**，并继续受 scorer 4 KiB 及 summary/warnings 限制；这些不是整个 HTTP 成功响应的统一大小限额。
+- 每次调用前，以序列化消息的 UTF-8 字节数加 256 framing 余量，再加本次最大输出 token，进行**byte-based 保守预留**。以累计预留与上游已知累计用量中的较大者检查剩余总预算；修复携带前次输出，也需重新预留，因此即使第一次调用可执行，也可能没有修复预算。
+- 预留用于准入，**不是实际 token 统计**。`usage.llm_tokens` 只累计上游合法报告的 `total_tokens`，缺失时累计已知的 `prompt_tokens` / `completion_tokens`。未报告的未知 token 不得伪计为估算值；返回 0 或部分用量不代表上游没有成本，无法作为精确账单。已知超支返回 413，但不能撤销已经发生的模型调用。
+
+### 进程内立即准入
+
+默认 `/v1/scoring/generate` 同时最多 **2** 个请求，**所有** `/v1/search`（包括默认、auto、scorer、multi）共用另一个上限 **4**。两组槽独立；即使生成关闭，search 上限仍生效。
+
+纯 ASGI 准入在读取请求体、JSON 解析及同步线程池派发前非阻塞取槽，满额立即 **429**，不创建等待队列；正常、异常或取消退出均释放槽。它限制的是请求并发，不是每秒速率，也不是后端所有内部任务数；`/v1/survey-search` 不属于这两个槽组。
+
+每个 ASGI app / worker 计数独立；多 worker / 多副本会使部署总并发随数量倍增，**没有分布式限流或跨进程全局配额**。需要部署级上限时须在网关或共享限流层另行控制。
 
 ## 3. 程序格式
 

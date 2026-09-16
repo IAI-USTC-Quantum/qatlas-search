@@ -203,3 +203,103 @@ def test_put_without_config_file_is_500(tmp_path, monkeypatch) -> None:
     )
     assert resp.status_code == 500
     assert "detail" in resp.json()
+
+
+_SCORER_BOUNDS = [
+    ("scorer_generation_max_concurrency", 1, 32),
+    ("scorer_search_max_concurrency", 1, 64),
+    ("scorer_generation_timeout", 1, 120),
+    ("scorer_generation_max_tokens", 64, 4096),
+    ("scorer_generation_total_tokens", 1024, 65536),
+    ("scorer_generation_max_response_bytes", 1024, 262144),
+]
+
+
+def test_manifest_scoring_section_explains_shared_config_and_budgets(client) -> None:
+    body = client.get("/v1/admin/manifest", headers=_AUTH).json()
+    section = next(s for s in body["sections"] if s["key"] == "scoring")
+    assert "independently of agent_enabled" in section["description"]
+    for key in ("agent_base_url", "agent_api_key", "agent_model"):
+        assert key in section["description"]
+    fields = {f["key"]: f for f in section["fields"]}
+    assert set(fields) == {"scorer_generation_enabled", *(key for key, _, _ in _SCORER_BOUNDS)}
+    assert fields["scorer_generation_enabled"]["value"] is False
+    assert fields["scorer_generation_enabled"]["type"] == "bool"
+    assert fields["scorer_generation_timeout"]["type"] == "float"
+    for key, lower, upper in _SCORER_BOUNDS:
+        assert fields[key]["value"] == getattr(Settings(), key)
+        assert str(lower) in fields[key]["description"]
+        assert str(upper) in fields[key]["description"]
+        assert fields[key]["secret"] is False
+    assert "per completion" in fields["scorer_generation_max_tokens"]["description"]
+    assert "input + output" in fields["scorer_generation_total_tokens"]["description"]
+
+
+@pytest.mark.parametrize("key,lower,upper", _SCORER_BOUNDS)
+def test_put_scorer_bounds_accepts_endpoints(client, config_file, key, lower, upper) -> None:
+    for value in (lower, upper):
+        resp = client.put(
+            "/v1/admin/config", json={"updates": {key: value}}, headers=_AUTH
+        )
+        assert resp.status_code == 200
+        section = yaml.safe_load(config_file.read_text(encoding="utf-8"))["search"]
+        assert section[key] == value  # scorer settings stay flat
+        assert getattr(cfg.get_settings(paths=[config_file]), key) == value
+
+
+@pytest.mark.parametrize("key,lower,upper", _SCORER_BOUNDS)
+def test_put_scorer_bounds_rejects_invalid_atomically(client, config_file, key, lower, upper) -> None:
+    before = config_file.read_text(encoding="utf-8")
+    for invalid in (lower - 1, upper + 1, True, None, "2"):
+        resp = client.put(
+            "/v1/admin/config",
+            json={"updates": {"scorer_generation_enabled": True, key: invalid}},
+            headers=_AUTH,
+        )
+        assert resp.status_code == 400
+        assert key in resp.json()["detail"]
+        assert config_file.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("key", [key for key, _, _ in _SCORER_BOUNDS] + ["request_timeout", "rag_timeout"])
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity", "1e400"])
+def test_put_rejects_nonfinite_numbers(client, config_file, key, value) -> None:
+    before = config_file.read_text(encoding="utf-8")
+    # Raw JSON exercises values disallowed by httpx's JSON serializer, as
+    # well as syntactically valid JSON whose numeric value overflows a float.
+    resp = client.put(
+        "/v1/admin/config",
+        content='{"updates": {"' + key + '": ' + value + '}}',
+        headers={**_AUTH, "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 400
+    assert config_file.read_text(encoding="utf-8") == before
+
+
+def test_put_scorer_enable_does_not_enable_agent(client, config_file) -> None:
+    resp = client.put(
+        "/v1/admin/config",
+        json={"updates": {
+            "scorer_generation_enabled": True,
+            "agent_base_url": "https://llm.example.test/v1",
+            "agent_api_key": "test-key",
+        }},
+        headers=_AUTH,
+    )
+    assert resp.status_code == 200
+    settings = cfg.get_settings(paths=[config_file])
+    assert settings.scorer_generation_available() is True
+    assert settings.agent_enabled is False
+    assert settings.agent_configured() is False
+
+
+@pytest.mark.parametrize("value", ["true", 1, None])
+def test_put_scorer_enable_requires_bool(client, config_file, value) -> None:
+    before = config_file.read_text(encoding="utf-8")
+    resp = client.put(
+        "/v1/admin/config",
+        json={"updates": {"scorer_generation_enabled": value}},
+        headers=_AUTH,
+    )
+    assert resp.status_code == 400
+    assert config_file.read_text(encoding="utf-8") == before

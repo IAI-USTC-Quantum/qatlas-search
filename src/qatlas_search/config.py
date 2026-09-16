@@ -34,7 +34,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class Settings(BaseModel):
@@ -99,6 +99,21 @@ class Settings(BaseModel):
     agent_model: Optional[str] = None
     agent_max_tokens: int = 1024
 
+    # --- optional scoring generation (shares agent endpoint/key/model) ---
+    # Independent of agent_enabled; disabled unless explicitly opted in.
+    scorer_generation_enabled: bool = False
+    scorer_generation_max_concurrency: int = Field(default=2, ge=1, le=32)
+    scorer_search_max_concurrency: int = Field(default=4, ge=1, le=64)
+    scorer_generation_timeout: float = Field(
+        default=30.0, ge=1, le=120, allow_inf_nan=False
+    )
+    # Output limit per completion, separate from the total input+output budget.
+    scorer_generation_max_tokens: int = Field(default=1024, ge=64, le=4096)
+    scorer_generation_total_tokens: int = Field(default=16384, ge=1024, le=65536)
+    scorer_generation_max_response_bytes: int = Field(
+        default=65536, ge=1024, le=262144
+    )
+
     # --- tool selection / budget ---
     # Comma-separated default allow-list. Crossref is off by default (noisier,
     # broad cross-discipline) but available via sources/--tools.
@@ -108,6 +123,13 @@ class Settings(BaseModel):
 
     def default_tool_list(self) -> list[str]:
         return [t.strip() for t in self.default_tools.split(",") if t.strip()]
+
+    def scorer_generation_available(self) -> bool:
+        """Scoring opt-in plus nonblank shared LLM config, not agent_enabled."""
+        return self.scorer_generation_enabled and all(
+            value is not None and bool(value.strip())
+            for value in (self.agent_base_url, self.agent_api_key, self.agent_model)
+        )
 
     def agent_configured(self) -> bool:
         """True when the agent is enabled AND fully configured (endpoint+key+model)."""

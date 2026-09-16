@@ -41,6 +41,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import date
+import logging
+from time import perf_counter
 from typing import Mapping, Optional
 
 from qatlas_search.backends.base import CATEGORY_WEB, Backend
@@ -50,6 +52,8 @@ from qatlas_search.ranking import rank, rank_custom
 from qatlas_search.scorers import CompiledScorer, ranking_metadata
 from qatlas_search.reinject import REINJECT_ENABLED, expand as _expand
 from qatlas_search.scoring import ScoringWeights
+
+_LOG = logging.getLogger(__name__)
 
 #: Produces ``(weights | None, reason | None)``; never raises (see intent.py).
 WeightsProvider = Callable[[], tuple[Optional[ScoringWeights], Optional[str]]]
@@ -176,6 +180,7 @@ def run_direct(
         raise ValueError("scorer and weights_provider are mutually exclusive")
     if scorer is not None and as_of_year is None:
         as_of_year = date.today().year
+    retrieval_started = perf_counter() if scorer is not None else 0.0
     per_backend, errors, weights, intent_reason = _fan_out(
         query, backends, settings, api_keys, weights_provider
     )
@@ -216,10 +221,26 @@ def run_direct(
     else:
         # Select exactly one scorer on the entire merged pool; explicit program
         # failures propagate to the API/CLI, never fall back or become source errors.
-        batch = rank_custom(
-            query, raw, scorer, as_of_year=as_of_year,
-            explain=explain, explain_top=explain_top,
-        )
+        _LOG.info("scorer_retrieval", extra={
+            "elapsed_ms": round((perf_counter() - retrieval_started) * 1000, 3),
+            "raw_candidates": len(raw),
+        })
+        scoring_started = perf_counter()
+        scoring_result = "scoring_failed"
+        ranked_candidates = 0
+        try:
+            batch = rank_custom(
+                query, raw, scorer, as_of_year=as_of_year,
+                explain=explain, explain_top=explain_top,
+            )
+            ranked_candidates = len(batch.papers)
+            scoring_result = "ok"
+        finally:
+            _LOG.info("scorer_merge_score", extra={
+                "elapsed_ms": round((perf_counter() - scoring_started) * 1000, 3),
+                "raw_candidates": len(raw), "ranked_candidates": ranked_candidates,
+                "result_code": scoring_result,
+            })
         ranked = batch.papers
         explanations = batch.explanations
         scorer_ranking = ranking_metadata(scorer, as_of_year)

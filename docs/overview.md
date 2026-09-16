@@ -65,7 +65,16 @@ GET /v1/backends → {"backends": [{name, label, category,
 
 POST /v1/survey-search → 有界多查询规划及规则过滤（独立接口，不接受 scorer 参数）
 
-GET /v1/scoring/capabilities → 版本化评分语法、特征、函数、资源限额及示例
+GET /v1/scoring/capabilities → 版本化评分语法、特征、函数、资源限额、示例及 generation_available
+
+POST /v1/scoring/generate
+  请求: {"query": str, "requirements": str}  # 严格字符串，各 1..4000 字符且不可空白
+  成功: {"scorer": {"language", "filter", "score"},
+         "summary": "Model explanation: …", "warnings": [str],
+         "scorer_hash": str, "feature_version": str, "usage": {"llm_tokens": int}}
+  失败: {"detail": {"code": str, "message": str, "field"?: str},
+         "usage": {"llm_tokens": int}}       # 保留已知累计用量，不伪计未知 token
+  # 显式开启，生成并编译但不执行；确认 scorer 后另调现有 /v1/search
 
 GET /healthz → {"status": "ok", "agent_configured": bool,
                 "backends": {name: ready bool}}
@@ -107,7 +116,7 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
   参与排名）；二轮失败记 `errors["reinject"]`，不影响一轮结果。开关为
   `reinject.py` 的 `REINJECT_ENABLED` 代码常量。
 - 配置了 `search.service_token` 时，`/v1/search`、`/v1/survey-search`、`/v1/backends`、
-  `/v1/scoring/capabilities` 与 `/v1/admin/*` 校验 `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
+  `/v1/scoring/capabilities`、`/v1/scoring/generate` 与 `/v1/admin/*` 校验 `Authorization: Bearer <token>`（与 qatlasd 侧 `search.remote.token` 同值），
   不符返回 401；`/healthz` 始终开放，供探针使用。
 - `/v1/admin/*` 供 qatlasd 管理页代理调用：manifest 中 secret 字段永远打码，
   更新里填打码串 / null / 空串表示"不修改"；配置文件缺失或只读挂载时 PUT
@@ -119,6 +128,8 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
 
 排序模式明确分为三条：缺省/null 用默认公式；`ranking: "auto"` **保留原 LLM 配权重路径**；
 `ranking: "scorer"` 执行调用方提交的受限程序，不自动调用 LLM 写程序。
+第一阶段另提供显式 `POST /v1/scoring/generate`：默认关闭，只生成并编译检查程序，
+不检索或执行；调用方确认后再将返回的 `scorer` 提交现有 `/v1/search`。
 
 ```json
 {
@@ -143,7 +154,20 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
   深度 32；自定义评分最多 1,000 个合并候选，解释 JSON 列表预算 64 KiB。
 - **本仓提供微服务 HTTP 和 CLI direct 入口**；默认 server CLI 会拒绝
   scorer/file/explain 参数。qatlasd/网页的端到端接入需另行验证；本服务不提供独立重排、
-  候选导出或自动生成循环。
+  候选导出或生成后自动执行/优化循环。
+- 生成请求仅接受严格的 `query` / `requirements`，各 1..4000 字符且不可空白，整个 body 限 64 KiB。
+  成功含 `scorer`、带 `Model explanation:` 标签的 `summary`、`warnings`、`scorer_hash`、
+  `feature_version` 与 `usage`；失败为安全 `detail` 对象及已知累计 `usage`。
+- 作者/期刊等不支持的 requirements 直接 fail closed；其他不支持或含糊要求交由模型明确拒绝或
+  clarification，不得静默丢弃。编译不是自然语言语义证明，程序仍需调用方审核。
+- 生成最多两次 completion（一次修复），默认总超时 30 秒；每次 raw 响应默认限 64 KiB，
+  抽取的输出文本固定限 16 KiB。总输入+输出预算使用 byte-based 保守预留并结合已知上游用量，
+  未知 token 不得伪计为实际 `usage`。
+- 进程内生成请求默认上限 2；**全部** `/v1/search`（含默认/auto/scorer/multi）共用另一上限 4。
+  ASGI 层在读取 body、解析 JSON、同步线程池派发前立即取槽，满额 429，不排队。
+  每 worker / app 独立，多 worker / 副本使总额度倍增；不是分布式限流，也不覆盖 survey。
+
+完整生成契约、错误码、预算与部署限制见 [自然语言生成（第一阶段）](scorers.md#自然语言生成第一阶段)。
 
 ```bash
 qatlas-search --list-scoring-capabilities
@@ -214,6 +238,15 @@ search:
     model: my-model
     max_tokens: 1024
 
+  # --- 独立 Scorer 生成（平铺字段；复用 agent 的 base_url/api_key/model）---
+  scorer_generation_enabled: false       # 不依赖 agent.enabled
+  scorer_generation_max_concurrency: 2   # 1..32
+  scorer_search_max_concurrency: 4       # 1..64，全部 /v1/search
+  scorer_generation_timeout: 30.0        # 1..120 秒，整次生成总超时
+  scorer_generation_max_tokens: 1024     # 64..4096，每次 completion 输出
+  scorer_generation_total_tokens: 16384  # 1024..65536，总输入+输出预算
+  scorer_generation_max_response_bytes: 65536  # 1024..262144，每次 raw 响应
+
   # --- 工具选择 ---
   default_tools: arxiv,openalex,semantic_scholar,catalog
   max_results_per_tool: 10
@@ -225,8 +258,13 @@ recency 0.2）定义在 `src/qatlas_search/scoring.py`，**不**通过 YAML 或
 `/v1/admin/*` 修改——YAML 里写 `weight_*` 会被当作未知 key 忽略。逐请求的
 权重调整用 `ranking: "auto"`（见上文接口协议）。
 
-LLM 调用是用 `requests` 直发 `{base_url}/chat/completions`，**不依赖** openai /
-anthropic SDK。
+Scorer 生成需独立开启 `scorer_generation_enabled`，且共享的 `agent_base_url`、
+`agent_api_key`、`agent_model` 在 `strip()` 后均非空；不要求 `agent_enabled=true`。
+`/v1/admin/manifest` 的 `scoring` section 展示开关、预算及说明，admin 更新验证上述边界并
+拒绝 NaN/Inf；写回 YAML 后需重启，不能热更新并发槽。字段均平铺在 `search:` 下。
+
+旧 LLM 总结/配权重路径使用 `requests`；Scorer 生成使用运行时依赖 `httpx` 的异步客户端
+请求 `{base_url}/chat/completions`。均**不依赖** openai / anthropic SDK。
 
 ## 对 qatlas-rag 的依赖
 

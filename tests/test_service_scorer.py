@@ -83,7 +83,9 @@ def search(client, scorer=None, **extra):
 def test_capabilities_authenticated_and_identical_to_local(setup):
     client, *_ = setup
     assert client.get("/v1/scoring/capabilities").status_code == 401
-    assert client.get("/v1/scoring/capabilities", headers=AUTH).json() == capabilities()
+    assert client.get("/v1/scoring/capabilities", headers=AUTH).json() == {
+        **capabilities(), "generation_available": False,
+    }
     assert "test-service" not in json.dumps(capabilities())
 
 
@@ -441,6 +443,43 @@ def test_http_and_cli_same_program_inputs_year_and_trace(setup, monkeypatch, tmp
     for http_hit, cli_hit in zip(remote["hits"], local["results"]):
         assert {key: http_hit[key] for key in cli_hit} == cli_hit
     assert len(local["results"]) == len(remote["hits"])
+
+
+def test_scorer_stage_observability_has_counts_without_private_inputs(setup, caplog):
+    import logging
+    client, *_ = setup
+    caplog.set_level(logging.INFO, logger="qatlas_search")
+    response = search(client, program("coalesce(citations, 0)"), query="PRIVATE-QUERY",
+                      api_keys={"a": "PRIVATE-KEY"}, max_results=1)
+    assert response.status_code == 200
+    records = [r for r in caplog.records if r.name.startswith("qatlas_search")]
+    assert [r.msg for r in records] == [
+        "scorer_compile", "scorer_retrieval", "scorer_merge_score", "scorer_search_returned",
+    ]
+    assert records[1].raw_candidates == 3
+    assert records[2].raw_candidates == 3 and records[2].ranked_candidates == 2
+    assert records[3].returned_candidates == 1
+    for record in records:
+        assert record.args == ()
+        if hasattr(record, "elapsed_ms"):
+            assert isinstance(record.elapsed_ms, float) and record.elapsed_ms >= 0
+        logged = repr(record.__dict__)
+        assert "PRIVATE-" not in logged and "test-service" not in logged
+        assert "coalesce(citations, 0)" not in logged
+    caplog.clear()
+    assert search(client, program("PRIVATE_EXPRESSION")).status_code == 422
+    records = [r for r in caplog.records if r.name.startswith("qatlas_search")]
+    assert len(records) == 1 and records[0].result_code == "compile_failed"
+    assert "PRIVATE_EXPRESSION" not in repr(records[0].__dict__)
+    caplog.clear()
+    assert search(client, program("1 / 0")).status_code == 422
+    records = [r for r in caplog.records if r.name.startswith("qatlas_search")]
+    assert records[-1].msg == "scorer_merge_score"
+    assert records[-1].result_code == "scoring_failed"
+    assert records[-1].ranked_candidates == 0
+    caplog.clear()
+    assert client.post("/v1/search", headers=AUTH, json={"query": "q"}).status_code == 200
+    assert not [r for r in caplog.records if r.name.startswith("qatlas_search")]
 
 
 def test_engine_refuses_competing_scorers_before_fanout():

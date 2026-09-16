@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+import yaml
+from pydantic import ValidationError
+
 from qatlas_search import config as cfg
 from qatlas_search.config import Settings, get_settings
 
@@ -161,3 +165,91 @@ def test_empty_strings_are_unset(tmp_path) -> None:
     s = get_settings(paths=[f])
     assert s.openalex_email is None
     assert s.service_token is None
+
+
+_SCORER_LIMITS = [
+    ("scorer_generation_max_concurrency", 2, 1, 32),
+    ("scorer_search_max_concurrency", 4, 1, 64),
+    ("scorer_generation_timeout", 30.0, 1, 120),
+    ("scorer_generation_max_tokens", 1024, 64, 4096),
+    ("scorer_generation_total_tokens", 16384, 1024, 65536),
+    ("scorer_generation_max_response_bytes", 65536, 1024, 262144),
+]
+
+
+def test_scorer_generation_defaults_disabled() -> None:
+    settings = Settings()
+    assert settings.scorer_generation_enabled is False
+    assert settings.scorer_generation_available() is False
+    for key, default, _, _ in _SCORER_LIMITS:
+        assert getattr(settings, key) == default
+
+
+@pytest.mark.parametrize("agent_enabled", [False, True])
+@pytest.mark.parametrize("scorer_enabled", [False, True])
+def test_scorer_generation_opt_in_is_independent(agent_enabled, scorer_enabled) -> None:
+    settings = Settings(
+        agent_enabled=agent_enabled,
+        scorer_generation_enabled=scorer_enabled,
+        agent_base_url=" https://llm.example.test/v1 ",
+        agent_api_key=" test-key ",
+        agent_model=" test-model ",
+    )
+    assert settings.scorer_generation_available() is scorer_enabled
+
+
+@pytest.mark.parametrize("key", ["agent_base_url", "agent_api_key", "agent_model"])
+@pytest.mark.parametrize("missing", [None, "", " \t\n "])
+def test_scorer_generation_requires_nonblank_shared_config(key, missing) -> None:
+    values = {
+        "scorer_generation_enabled": True,
+        "agent_base_url": "https://llm.example.test/v1",
+        "agent_api_key": "test-key",
+        "agent_model": "test-model",
+    }
+    values[key] = missing
+    assert Settings(**values).scorer_generation_available() is False
+
+
+@pytest.mark.parametrize("key,default,lower,upper", _SCORER_LIMITS)
+def test_scorer_field_bounds(key, default, lower, upper) -> None:
+    schema = Settings.model_json_schema()["properties"][key]
+    assert schema["minimum"] == lower
+    assert schema["maximum"] == upper
+    for valid in (lower, default, upper):
+        assert getattr(Settings(**{key: valid}), key) == valid
+    for invalid in (lower - 1, upper + 1, float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValidationError):
+            Settings(**{key: invalid})
+
+
+def test_scorer_flat_config_round_trip(tmp_path) -> None:
+    path = tmp_path / "scoring.yaml"
+    path.write_text("search: {}\n", encoding="utf-8")
+    updates = {key: upper for key, _, _, upper in _SCORER_LIMITS}
+    updates.update({
+        "scorer_generation_enabled": True,
+        "agent_base_url": "https://llm.example.test/v1",
+        "agent_api_key": "test-key",
+        "agent_model": "test-model",
+    })
+    assert cfg.write_config_updates(updates, path) == list(updates)
+    section = yaml.safe_load(path.read_text(encoding="utf-8"))["search"]
+    settings = get_settings(paths=[path])
+    for key, _, _, upper in _SCORER_LIMITS:
+        assert section[key] == upper
+        assert getattr(settings, key) == upper
+    assert section["scorer_generation_enabled"] is True
+    assert settings.agent_enabled is False
+    assert settings.scorer_generation_available() is True
+
+
+@pytest.mark.parametrize("value", ["0", "121", ".nan", ".inf", "-.inf"])
+def test_invalid_scorer_yaml_falls_back_to_disabled_defaults(tmp_path, value) -> None:
+    path = tmp_path / "scoring.yaml"
+    path.write_text(
+        "search:\n  scorer_generation_enabled: true\n"
+        f"  scorer_generation_timeout: {value}\n",
+        encoding="utf-8",
+    )
+    assert get_settings(paths=[path]) == Settings()

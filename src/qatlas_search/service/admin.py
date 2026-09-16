@@ -23,11 +23,12 @@ required for changes to take effect.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Callable, Optional, get_args
 
 from fastapi import FastAPI, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from qatlas_search import __version__
 from qatlas_search.config import (
@@ -83,6 +84,12 @@ _SECTIONS = [
         "agent_enabled", "agent_base_url", "agent_api_key", "agent_model",
         "agent_max_tokens",
     ]),
+    ("scoring", "Scoring", "Optional scorer generation; reuses agent_base_url, agent_api_key and agent_model independently of agent_enabled. Disabled by default; bounded resource budgets.", [
+        "scorer_generation_enabled", "scorer_generation_max_concurrency",
+        "scorer_search_max_concurrency", "scorer_generation_timeout",
+        "scorer_generation_max_tokens", "scorer_generation_total_tokens",
+        "scorer_generation_max_response_bytes",
+    ]),
 ]
 
 _FIELD_SECTION = {f: s for s, _, _, fields in _SECTIONS for f in fields}
@@ -118,6 +125,13 @@ _FIELD_META = {
     "agent_api_key": ("Agent API key", "API key for the LLM endpoint."),
     "agent_model": ("Agent model", "Model name for the LLM conclusion."),
     "agent_max_tokens": ("Agent max tokens", "Completion token budget for the LLM conclusion."),
+    "scorer_generation_enabled": ("Scorer generation enabled", "Opt in to scorer generation using agent_base_url, agent_api_key and agent_model; does not require agent_enabled."),
+    "scorer_generation_max_concurrency": ("Scorer generation concurrency", "Maximum concurrent generation calls (1–32; default 2)."),
+    "scorer_search_max_concurrency": ("Scorer search concurrency", "Maximum concurrent scorer searches (1–64; default 4)."),
+    "scorer_generation_timeout": ("Scorer generation timeout", "Generation timeout in seconds (1–120; default 30)."),
+    "scorer_generation_max_tokens": ("Scorer completion tokens", "Maximum output tokens per completion (64–4096; default 1024)."),
+    "scorer_generation_total_tokens": ("Scorer total tokens", "Total input + output token budget for scorer generation (1024–65536; default 16384)."),
+    "scorer_generation_max_response_bytes": ("Scorer response bytes", "Maximum bytes per generation response (1024–262144; default 65536)."),
     "default_tools": ("Default tools", "Comma-separated default backend allow-list."),
     "max_results_per_tool": ("Max results per tool", "Per-backend result budget."),
     "request_timeout": ("Request timeout", "Per-request timeout in seconds."),
@@ -184,7 +198,13 @@ def _validate_value(key: str, value: Any) -> Any:
         raise HTTPException(400, detail=f"{key} expects an int")
     if kind == "float":
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return float(value)
+            try:
+                number = float(value)
+            except OverflowError as exc:
+                raise HTTPException(400, detail=f"{key} expects a finite float") from exc
+            if not math.isfinite(number):
+                raise HTTPException(400, detail=f"{key} expects a finite float")
+            return number
         raise HTTPException(400, detail=f"{key} expects a float")
     if value is None or value == "":
         if _allows_none(annotation):
@@ -203,7 +223,15 @@ def _normalize_updates(updates: dict[str, Any]) -> dict[str, Any]:
             raise HTTPException(400, detail=f"unknown config key: {key}")
         if _is_secret(key) and (value is None or value == "" or value == _SECRET_MASK):
             continue  # masked / empty secret means "leave unchanged"
-        normalized[key] = _validate_value(key, value)
+        value = _validate_value(key, value)
+        # Keep the strict admin type contract above, then apply the Settings
+        # field's Pydantic bounds rather than maintaining duplicate limits.
+        field = Settings.model_fields[key]
+        try:
+            normalized[key] = TypeAdapter(field.rebuild_annotation()).validate_python(value)
+        except ValidationError as exc:
+            # Do not echo submitted values, which may include credentials.
+            raise HTTPException(400, detail=f"{key} violates its configured bounds") from exc
     return normalized
 
 

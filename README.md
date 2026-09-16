@@ -13,6 +13,7 @@ uv run --no-sync qatlas-search --help
 
 完整接口、配置、CLI、测试、镜像部署与版本发布边界见 [完整项目概览](docs/overview.md)。
 专题指南：[Scorer](docs/scorers.md) · [Survey](docs/survey-search.md)。
+第一阶段提供显式 `POST /v1/scoring/generate`：默认关闭，将自然语言要求生成并编译为受限 Scorer；不检索或执行，调用方确认后提交现有 `/v1/search`。详见 [生成契约与资源边界](docs/scorers.md#自然语言生成第一阶段)。
 Scorer JSON 只维护在 `docs/examples/scorers/`，命令示例均从仓库根目录执行。
 
 ## 文档

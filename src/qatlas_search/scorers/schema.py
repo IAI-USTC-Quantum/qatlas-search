@@ -100,5 +100,5 @@ def capabilities() -> dict:
             {"language": LANGUAGE, "score": "where(coalesce(age_years, 100) <= 2, lexical + phrase, lexical * log1p(coalesce(citations, 0)))"},
         ],
         "supported_modes": ["HTTP search", "CLI direct", "identity search", "agent summary after scoring"],
-        "unsupported": ["multi", "CLI server until qatlasd forwarding", "rank endpoint", "candidate export", "automatic scorer generation", "assignment", "loops", "recursion", "imports", "attributes", "subscripts", "containers", "comprehensions", "strings", "chained comparisons", "power", "arbitrary code/host functions", "network/files", "randomness", "cross-candidate statistics", "branch null inference"],
+        "unsupported": ["multi", "CLI server until qatlasd forwarding", "rank endpoint", "candidate export", "assignment", "loops", "recursion", "imports", "attributes", "subscripts", "containers", "comprehensions", "strings", "chained comparisons", "power", "arbitrary code/host functions", "network/files", "randomness", "cross-candidate statistics", "branch null inference"],
     }

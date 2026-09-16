@@ -678,6 +678,7 @@ version = "0.8.2rc1"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "requests" },
@@ -702,6 +703,7 @@ build = [
 requires-dist = [
     { name = "commitizen", marker = "extra == 'dev'", specifier = ">=4.16.4,<5" },
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.27,<1" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27" },
     { name = "packaging", marker = "extra == 'dev'" },
     { name = "pydantic", specifier = ">=2.5.0,<3" },

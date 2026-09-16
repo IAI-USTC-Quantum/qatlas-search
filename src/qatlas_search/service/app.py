@@ -34,6 +34,8 @@ Wire contract::
                                        requires_key, user_key, available}]}
 
     GET /v1/scoring/capabilities -> versioned scorer grammar/features/limits
+                                  plus generation_available
+    POST /v1/scoring/generate -> bounded natural-language DSL compilation only
 
     Custom ranking: ranking.source="scorer" includes the effective program,
     hash, feature_version, as_of_year, score_scale="custom" and weights=null.
@@ -81,7 +83,9 @@ set to conclude over).
 from __future__ import annotations
 
 from datetime import date
+import logging
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Optional
 
 from fastapi import FastAPI, Header, HTTPException
@@ -98,11 +102,14 @@ from qatlas_search.config import Settings, get_settings
 from qatlas_search.engine import run_direct, run_multi
 from qatlas_search.intent import extract_weights
 from qatlas_search.models import Paper, SearchQuery
+from qatlas_search.scorer_generation import GenerationError, GenerationRequest, Usage, generate_scorer
+from qatlas_search.service.admission import AdmissionMiddleware
 from qatlas_search.service.admin import register_admin_routes
 from qatlas_search.service.body_limit import SearchBodyLimitMiddleware
 from qatlas_search.service.survey_validation import survey_validation_response
 from qatlas_search.scorers import ScorerError, capabilities, compile_scorer
 
+_LOG = logging.getLogger(__name__)
 _MAX_RESULTS_CAP = 100
 _MAX_API_KEYS = 32
 _MAX_KEY_LEN = 512
@@ -186,6 +193,12 @@ def create_app(
     settings = settings or get_settings()
     app = FastAPI(title="qatlas-search", version=__version__)
     app.add_middleware(SearchBodyLimitMiddleware, service_token=settings.service_token)
+    # Starlette's last-added middleware runs first: admit before buffering,
+    # parsing, or dispatching any work to the shared sync threadpool.
+    app.add_middleware(
+        AdmissionMiddleware, generation_limit=settings.scorer_generation_max_concurrency,
+        search_limit=settings.scorer_search_max_concurrency, service_token=settings.service_token,
+    )
 
     @app.exception_handler(ScorerError)
     async def scorer_error_handler(request, exc: ScorerError):
@@ -195,6 +208,15 @@ def create_app(
     async def validation_error_handler(request, exc: RequestValidationError):
         # Use the matched route, not a raw path comparison, so mounted/root_path
         # deployments get the same redaction as direct requests.
+        if getattr(request.scope.get("route"), "path", None) == "/v1/scoring/generate":
+            # Never serialize Pydantic's input/context (may contain private text).
+            error = exc.errors()[0] if exc.errors() else {}
+            loc = error.get("loc", ())
+            field = loc[1] if len(loc) > 1 and loc[1] in ("query", "requirements") else "body"
+            return JSONResponse(status_code=422, content={
+                "detail": {"code": "invalid_request", "message": "Expected only nonempty query and requirements strings, each at most 4000 characters.", "field": field},
+                "usage": {"llm_tokens": 0},
+            })
         if getattr(request.scope.get("route"), "path", None) == "/v1/survey-search":
             return survey_validation_response(exc)
         return await request_validation_exception_handler(request, exc)
@@ -233,7 +255,18 @@ def create_app(
         elif req.scorer is not None:
             raise HTTPException(status_code=400, detail="scorer requires ranking=scorer")
         # Parse/type-check before selecting or invoking any backend/LLM.
-        scorer = compile_scorer(req.scorer) if req.ranking == "scorer" else None
+        scorer = None
+        if req.ranking == "scorer":
+            compile_started = perf_counter()
+            compile_result = "compile_failed"
+            try:
+                scorer = compile_scorer(req.scorer)
+                compile_result = "ok"
+            finally:
+                _LOG.info("scorer_compile", extra={
+                    "elapsed_ms": round((perf_counter() - compile_started) * 1000, 3),
+                    "result_code": compile_result,
+                })
         arxiv_id = (req.arxiv_id or "").strip() or None
         doi = (req.doi or "").strip() or None
         title = (req.title or "").strip()
@@ -298,6 +331,8 @@ def create_app(
                 as_of_year=as_of_year,
             )
         hits = outcome.papers[:max_results]
+        if scorer is not None:
+            _LOG.info("scorer_search_returned", extra={"returned_candidates": len(hits)})
 
         if scorer is not None:
             ranking = outcome.scorer_ranking
@@ -348,7 +383,40 @@ def create_app(
     def scoring_capabilities(authorization: Optional[str] = Header(default=None)):
         """Versioned, key-free programming reference for callers and agents."""
         _check_token(authorization)
-        return capabilities()
+        return {**capabilities(), "generation_available": settings.scorer_generation_available()}
+
+    @app.post("/v1/scoring/generate")
+    async def scoring_generate(req: GenerationRequest, authorization: Optional[str] = Header(default=None)):
+        # Middleware authenticates before parsing; retain defense in depth.
+        if settings.service_token and authorization != f"Bearer {settings.service_token}":
+            return JSONResponse(status_code=401, content={
+                "detail": {"code": "unauthorized", "message": "invalid or missing bearer token"},
+                "usage": {"llm_tokens": 0},
+            })
+        usage = Usage()
+        generation_started = perf_counter()
+        result_code = "cancelled"
+        try:
+            result = await generate_scorer(req, settings, usage)
+            result_code = "ok"
+            return result
+        except GenerationError as exc:
+            result_code = exc.detail["code"]
+            return JSONResponse(status_code=exc.status_code,
+                                content={"detail": exc.detail, "usage": {"llm_tokens": usage.llm_tokens}})
+        except Exception:  # Do not leak upstream errors, credentials or prompts.
+            result_code = "generation_failed"
+            return JSONResponse(status_code=502, content={
+                "detail": {"code": "generation_failed", "message": "Scorer generation failed."},
+                "usage": {"llm_tokens": usage.llm_tokens},
+            })
+        finally:
+            # Fixed low-cardinality event/code and numeric fields only. Never
+            # log query, requirements, expressions, model configuration or errors.
+            _LOG.info("scorer_generation", extra={
+                "elapsed_ms": round((perf_counter() - generation_started) * 1000, 3),
+                "llm_tokens": usage.llm_tokens, "result_code": result_code,
+            })
 
     @app.get("/healthz")
     def healthz():

@@ -14,7 +14,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from qatlas_search.scorers.schema import MAX_JSON_DEPTH, MAX_REQUEST_BYTES
 
 # Keep both retrieval entry points under the same pre-parse safety envelope.
-PROTECTED_SEARCH_PATHS = frozenset({"/v1/search", "/v1/survey-search"})
+PROTECTED_SEARCH_PATHS = frozenset({"/v1/search", "/v1/survey-search", "/v1/scoring/generate"})
 
 
 def _json_nesting_exceeded(body: bytearray) -> bool:
@@ -70,6 +70,13 @@ class SearchBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        def response_factory(*, status_code, content):
+            if path.rstrip("/") == "/v1/scoring/generate":
+                if isinstance(content.get("detail"), str):
+                    content["detail"] = {"code": "unauthorized", "message": content["detail"]}
+                content["usage"] = {"llm_tokens": 0}
+            return JSONResponse(status_code=status_code, content=content)
+
         # Authenticate search before reading/decoding its body. The route keeps
         # the same check as defense in depth; other endpoints are unchanged.
         if self.service_token:
@@ -78,14 +85,14 @@ class SearchBodyLimitMiddleware:
                 if key.lower() == b"authorization"
             ), None)
             if authorization != f"Bearer {self.service_token}":
-                response = JSONResponse(
+                response = response_factory(
                     status_code=401, content={"detail": "invalid or missing bearer token"},
                 )
                 await response(scope, receive, send)
                 return
 
         async def too_large() -> None:
-            response = JSONResponse(
+            response = response_factory(
                 status_code=413,
                 content={"detail": {
                     "code": "request_too_large",
@@ -130,7 +137,7 @@ class SearchBodyLimitMiddleware:
             if b"\x00" in body:
                 raise UnicodeError
         except UnicodeError:
-            response = JSONResponse(status_code=400, content={"detail": {
+            response = response_factory(status_code=400, content={"detail": {
                 "code": "request_encoding",
                 "message": "search body must be UTF-8 JSON without literal NUL bytes",
                 "field": "body",
@@ -139,7 +146,7 @@ class SearchBodyLimitMiddleware:
             return
 
         if _json_nesting_exceeded(body):
-            response = JSONResponse(status_code=422, content={"detail": {
+            response = response_factory(status_code=422, content={"detail": {
                 "code": "request_nesting_limit",
                 "message": f"JSON container nesting exceeds {MAX_JSON_DEPTH}",
                 "field": "body",
