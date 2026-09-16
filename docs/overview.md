@@ -145,6 +145,12 @@ PUT /v1/admin/config   → {"updates": {key: value}}，写回实际加载的 YAM
 ```
 
 - 六个特征：`lexical`、`phrase`、`citations`、`year`、`age_years`、`source_count`。
+  它们是已绑定的标量变量，可在 filter/score 中直接引用；`score: "lexical"` 合法且不自动加入其他评分项。
+  生成提示词含经过编译/执行回归的完整示例，明确支持 `coalesce(year, 0) > 2020` 等年份过滤。
+  模型错误拒绝不会被静默替换为示例或默认程序。
+- `python -m qatlas_search.scorer_acceptance` 默认纯离线检查固定需求的168个合成样本；
+  显式加 `--live` 才使用当前配置调用真实模型（有费用，不经过网页额度），再做相同的有限样本
+  验收。离线成功不等于真实模型成功，也不证明全部自然语言需求；详见 [Scorer 指南](scorers.md)。
 - 支持算术、门槛、条件分支和非线性函数；nullable 特征必须显式处理，不强制词法优先。
 - scorer 在完整合并候选上执行，再截 top-k；保留身份路由和网页反喂规则。
 - 自定义 `score` 为有限浮点值，不强制 0～1、不舍入，`score_detail` 为 null；

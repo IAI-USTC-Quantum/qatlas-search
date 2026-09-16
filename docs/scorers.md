@@ -107,6 +107,48 @@ curl -s http://localhost:8600/v1/scoring/generate \
 
 作者、期刊等不可用元数据不能转换成现有六特征公式。服务对 `requirements` 中常见作者/期刊/会议/机构/标识符/开放获取/影响因子等关键词**直接 fail closed**，不调用模型；该保守检测可能要求用户改写。对其他不支持或含糊要求，提示词要求模型明确返回 `unsupported_requirements` 或 `clarification`，不得静默丢弃约束或自造特征；用户需修改要求后重新请求。关键词检查和编译都不是完整的自然语言语义验证，仍需人工确认程序，不能把 `summary` 当作保证。
 
+### 内置变量与错误拒绝
+
+`features` 中的键不是待用户定义的概念，而是服务器已经提供、可在 `filter` 和 `score`
+中直接引用的标量变量。`score: "lexical"` 是完整合法的评分表达式，**不会再自动叠加
+引用数、年份或默认评分公式**。`year` 是可用的年份变量；未知年份使用 `coalesce`
+处理，并不意味着系统不支持年份过滤。例如“只要2020年之后，仅按 lexical 排序”可写为：
+
+```json
+{"language":"qatlas-expr-v1","filter":"coalesce(year, 0) > 2020","score":"lexical"}
+```
+
+这里不包含2020年，并排除未知年份；若包含2020年则使用 `>= 2020`。
+生成提示词明确区分**引用已经计算好的 lexical/phrase 信号**与不支持的“新增原始文本
+谓词/自造特征”，并包含相关性排序、严格年份边界及包含边界的完整示例。示例在离线
+测试中经过模型输出 schema、编译和合成论文执行验证，而不是遇到失败时替换模型输出
+的兜底规则。模型的 `unsupported_requirements` 解释仍是模型判断，**不是编译器对系统
+能力的权威判定**；若模型拒绝，接口不会忽略要求或悄悄改用默认 scorer。
+
+### 生成语义验收（显式选择真实模型）
+
+容器中可直接运行：
+
+```bash
+# 默认纯离线：不读模型配置、不触网、不消耗模型 tokens。
+docker exec qatlas-search python -m qatlas_search.scorer_acceptance
+
+# 明确选择真实模型：读取现有配置，提交固定的中文回归需求。
+# 会产生模型费用；这是运维验收，不经过网页的用户额度计量。
+docker exec qatlas-search python -m qatlas_search.scorer_acceptance --live
+```
+
+固定需求为：“只要2020年之后，最终分数直接使用系统已有的 lexical 特征，按分数降序
+排序，不加入引用数或其他加分项。”工具在生成后验证 **168 个合成样本**：严格排除
+2019/2020/未知年份、保留2021年及以后；零/部分/全部词项相关性保持各自 lexical 分数，
+改变引用数、年份和来源数不能引入加分。逐条命中及全量排序均与基准程序比较。
+
+输出 JSON 含 `passed`、版本、机器 `code` 和已知 `usage.llm_tokens`；成功可显示
+编译后的 scorer。失败返回非零退出码，不打印 key、base URL、模型原始解释或异常
+堆栈。离线 `passed:true` **不代表真实模型生成成功**。`--live` 沿用现有最多两次
+completion、30秒默认总限时和 token/响应预算，不添加外层重试，不检索论文或入库。
+即使真实模式通过，也只是**固定需求的有限样本语义验收，不是所有需求/输入的证明**。
+
 ### 启用与配置
 
 `scorer_generation_enabled` 默认 `false`，独立于 `agent_enabled`。复用 `agent_base_url`、`agent_api_key`、`agent_model`，三者均须在 `strip()` 后非空；已有嵌套 `agent: {base_url, api_key, model}` 也会映射到这三个字段。仅开启旧 agent 不会开启生成；关闭旧 agent 也不妨碍单独开启生成。HTTP capabilities 增加 `generation_available` 表示上述条件是否满足，不代表上游连通性验证。
