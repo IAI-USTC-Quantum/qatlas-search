@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions use canonical [PEP 440](https://packaging.python.org/en/latest/specifications/version-specifiers/), including prerelease identifiers.
 
+## v0.9.2 (2026-09-16)
+
+### Fix
+
+- **scoring**: clarify bound features with executable generation examples
+
 ## v0.9.1 (2026-09-16)
 
 ### Fix

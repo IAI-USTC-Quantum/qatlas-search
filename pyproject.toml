@@ -1,6 +1,6 @@
 [project]
 name = "qatlas-search"
-version = "0.9.1"
+version = "0.9.2"
 description = "Agentic multi-source academic search microservice for QuantumAtlas"
 readme = "README.md"
 requires-python = ">=3.11"
