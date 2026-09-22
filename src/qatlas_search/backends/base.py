@@ -21,6 +21,7 @@ from abc import ABC, abstractmethod
 
 import requests
 
+from qatlas_search.budget import BudgetExpired, network_timeout, pause
 from qatlas_search.config import Settings
 from qatlas_search.models import Paper, SearchQuery
 
@@ -46,20 +47,25 @@ class RequestSlots:
 
     Run one search process per S2 key, or share an external limiter across replicas.
     """
-    def __init__(self, clock=time.monotonic, sleep=time.sleep):
-        self.clock, self.sleep = clock, sleep
+    def __init__(self, clock=time.monotonic, sleep=None):
+        self.clock, self.sleep = clock, sleep or pause
         self.guard = threading.Lock()
         self.slots = {}
 
-    def wait(self, key):
+    def wait(self, key, timeout=None):
         identity = hashlib.sha256(key.encode()).hexdigest()
         with self.guard:
             lock, last = self.slots.setdefault(identity, (threading.Lock(), [None]))
-        with lock:
+        acquired = lock.acquire() if timeout is None else lock.acquire(timeout=network_timeout(timeout))
+        if not acquired:
+            raise BudgetExpired("rate-limit queue exceeded search time budget")
+        try:
             now = self.clock()
             if last[0] is not None:
                 self.sleep(max(0, last[0] + 1.0 - now))
             last[0] = self.clock()
+        finally:
+            lock.release()
 
 
 _S2_SLOTS = RequestSlots()
@@ -80,13 +86,15 @@ def request_with_retry(method: str, url: str, *, settings: Settings, **kwargs) -
     for attempt in range(1, _MAX_ATTEMPTS + 1):
         last = attempt == _MAX_ATTEMPTS
         if urlsplit(url).hostname == 'api.semanticscholar.org':
-            _S2_SLOTS.wait((kwargs.get('headers') or {}).get('x-api-key', 'anonymous'))
+            _S2_SLOTS.wait((kwargs.get('headers') or {}).get('x-api-key', 'anonymous'), timeout=timeout)
         try:
-            resp = requests.request(method, url, timeout=timeout, **kwargs)
+            # Retries share the worker's deadline; they do not each receive a
+            # fresh 20-second allowance. Includes multi-step backend calls.
+            resp = requests.request(method, url, timeout=network_timeout(timeout), **kwargs)
         except (requests.Timeout, requests.ConnectionError):
             if last:
                 raise
-            time.sleep(_BACKOFF_BASE * 2 ** (attempt - 1))
+            pause(_BACKOFF_BASE * 2 ** (attempt - 1))
             continue
         if not last and resp.status_code in _RETRY_STATUS:
             delay = _BACKOFF_BASE * 2 ** (attempt - 1)
@@ -94,7 +102,9 @@ def request_with_retry(method: str, url: str, *, settings: Settings, **kwargs) -
                 retry_after = resp.headers.get("Retry-After", "")
                 if retry_after.isdigit():
                     delay = min(int(retry_after), _RETRY_AFTER_CAP)
-            time.sleep(delay)
+            if callable(close := getattr(resp, "close", None)):
+                close()
+            pause(delay)
             continue
         resp.raise_for_status()
         return resp

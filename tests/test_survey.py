@@ -124,7 +124,7 @@ def test_semantic_scholar_retries_use_the_same_rate_gate(monkeypatch):
 
     calls = []
     monkeypatch.setattr(
-        base, "_S2_SLOTS", SimpleNamespace(wait=lambda key: calls.append(key))
+        base, "_S2_SLOTS", SimpleNamespace(wait=lambda key, timeout: calls.append((key, timeout)))
     )
     monkeypatch.setattr(base.time, "sleep", lambda n: None)
     responses = [
@@ -138,4 +138,4 @@ def test_semantic_scholar_retries_use_the_same_rate_gate(monkeypatch):
         settings=Settings(),
         headers={"x-api-key": "fixture"},
     )
-    assert calls == ["fixture", "fixture"]
+    assert calls == [("fixture", 20.0), ("fixture", 20.0)]

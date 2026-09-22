@@ -21,6 +21,7 @@ from typing import Optional
 
 import requests
 
+from qatlas_search.budget import network_timeout
 from qatlas_search.config import Settings
 from qatlas_search.scoring import ScoringWeights
 
@@ -104,7 +105,7 @@ def extract_weights(
                 "max_tokens": settings.agent_max_tokens,
                 "temperature": 0,
             },
-            timeout=settings.request_timeout,
+            timeout=network_timeout(settings.request_timeout),
         )
         resp.raise_for_status()
         data = resp.json()

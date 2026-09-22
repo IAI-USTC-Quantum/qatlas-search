@@ -17,6 +17,7 @@ from typing import Optional
 
 import requests
 
+from qatlas_search.budget import network_timeout
 from qatlas_search.config import Settings
 from qatlas_search.models import Paper
 
@@ -71,7 +72,7 @@ def conclude(
                 ],
                 "max_tokens": settings.agent_max_tokens,
             },
-            timeout=settings.request_timeout,
+            timeout=network_timeout(settings.request_timeout),
         )
         resp.raise_for_status()
         data = resp.json()

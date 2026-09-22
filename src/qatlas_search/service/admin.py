@@ -67,7 +67,7 @@ def _field_kind(annotation: Any) -> str:
 # Curated grouping/ordering; fields not listed here fall back to "general".
 _SECTIONS = [
     ("general", "General", "Service behaviour and request budget.", [
-        "service_port", "default_tools", "max_results_per_tool", "request_timeout",
+        "service_port", "default_tools", "max_results_per_tool", "request_timeout", "search_timeout",
     ]),
     ("backends", "Backends", "Third-party data sources, the qatlasd catalog, and qatlas-rag.", [
         "semantic_scholar_api_key", "openalex_api_key", "openalex_email",
@@ -134,7 +134,8 @@ _FIELD_META = {
     "scorer_generation_max_response_bytes": ("Scorer response bytes", "Maximum bytes per generation response (1024–262144; default 65536)."),
     "default_tools": ("Default tools", "Comma-separated default backend allow-list."),
     "max_results_per_tool": ("Max results per tool", "Per-backend result budget."),
-    "request_timeout": ("Request timeout", "Per-request timeout in seconds."),
+    "request_timeout": ("Request timeout", "Network and per-stage wait limit in seconds; retries share the stage budget (default 20)."),
+    "search_timeout": ("Search time budget", "Total network waiting budget for fan-out, reinjection and conclusion (default 50s). Keep below qatlasd's remote timeout with headroom for ranking and minting."),
 }
 
 

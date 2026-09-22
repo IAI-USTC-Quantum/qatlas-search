@@ -12,7 +12,7 @@ Two result modes share the same fan-out:
   selection (web-only, scholarly-only) or the flag off keeps the classic
   behaviour: web hits rank themselves. When ``weights_provider`` is given (the
   ``ranking: "auto"`` intent path) it is submitted into the SAME pool
-  before the backends, so the LLM intent call runs concurrently with
+  alongside the backends, so the LLM intent call runs concurrently with
   the fan-out instead of adding serial latency; the extracted
   :class:`~qatlas_search.scoring.ScoringWeights` are handed to ``rank``
   and recorded on the outcome (``weights`` field), so the response can
@@ -38,7 +38,7 @@ never leak into sibling backends.
 from __future__ import annotations
 
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import partial
 from dataclasses import dataclass, field
 from datetime import date
 import logging
@@ -46,6 +46,7 @@ from time import perf_counter
 from typing import Mapping, Optional
 
 from qatlas_search.backends.base import CATEGORY_WEB, Backend
+from qatlas_search.budget import Deadline, run_calls
 from qatlas_search.config import Settings
 from qatlas_search.models import Paper, SearchQuery
 from qatlas_search.ranking import rank, rank_custom
@@ -103,6 +104,7 @@ def _fan_out(
     settings: Settings,
     api_keys: Optional[Mapping[str, str]],
     weights_provider: Optional[WeightsProvider],
+    deadline: Deadline,
 ) -> tuple[
     dict[str, list[Paper]], dict[str, str], Optional[ScoringWeights], Optional[str]
 ]:
@@ -128,38 +130,42 @@ def _fan_out(
     weights: Optional[ScoringWeights] = None
     intent_reason: Optional[str] = None
 
-    workers = len(run) + (1 if weights_provider else 0)
-    if workers:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = {
-                pool.submit(b.search, query, _settings_for(b, settings, api_keys)): b
-                for b in run
-            }
-            intent_future = pool.submit(weights_provider) if weights_provider else None
-            for fut in as_completed(list(futures)):
-                b = futures[fut]
-                try:
-                    result = fut.result()
-                    if not (isinstance(result, tuple) and len(result) == 2):
-                        # A bare-list return (legacy contract) of length 2
-                        # would unpack "successfully" into (papers, error)
-                        # garbage; fail loudly into errors instead.
-                        raise ValueError(
-                            "contract violation: search() returned "
-                            f"{type(result).__name__}, expected (papers, error)"
-                        )
-                    papers, err = result
-                    found[b.name] = papers
-                    if err:
-                        errors[b.name] = err
-                except Exception as exc:  # noqa: BLE001 - contract-violation guard
-                    found[b.name] = []
-                    errors[b.name] = f"{type(exc).__name__}: {exc}"
-            if intent_future is not None:
-                try:
-                    weights, intent_reason = intent_future.result()
-                except Exception as exc:  # noqa: BLE001 - provider contract
-                    weights, intent_reason = None, f"{type(exc).__name__}: {exc}"
+    calls = {
+        b.name: partial(b.search, query, _settings_for(b, settings, api_keys))
+        for b in run
+    }
+    # Backend registry names cannot contain this internal task name.
+    intent_task = "__intent__"
+    if weights_provider:
+        calls[intent_task] = weights_provider
+    started = perf_counter()
+    completed, failures = run_calls(
+        calls, Deadline.after(settings.request_timeout, parent=deadline)
+    )
+    intent_reason = failures.pop(intent_task, None)
+    errors.update(failures)
+    for name, result in completed.items():
+        try:
+            if not (isinstance(result, tuple) and len(result) == 2):
+                raise ValueError(
+                    "contract violation: search() returned "
+                    f"{type(result).__name__}, expected (papers, error)"
+                )
+            if name == intent_task:
+                weights, intent_reason = result
+            else:
+                papers, err = result
+                found[name] = papers
+                if err:
+                    errors[name] = err
+        except Exception as exc:  # noqa: BLE001 - contract-violation guard
+            reason = f"{type(exc).__name__}: {exc}"
+            if name == intent_task:
+                intent_reason = reason
+            else:
+                errors[name] = reason
+    _LOG.info("search_stage stage=fanout elapsed_ms=%.1f failed_tasks=%d",
+              (perf_counter() - started) * 1000, len(errors) + bool(intent_reason))
     return found, errors, weights, intent_reason
 
 
@@ -174,7 +180,9 @@ def run_direct(
     explain: bool = False,
     explain_top: int = 100,
     as_of_year: Optional[int] = None,
+    deadline: Optional[Deadline] = None,
 ) -> SearchOutcome:
+    deadline = deadline or Deadline.after(settings.search_timeout)
     # Freeze custom-scoring context before any network calls, not after fan-out.
     if scorer is not None and weights_provider is not None:
         raise ValueError("scorer and weights_provider are mutually exclusive")
@@ -182,7 +190,7 @@ def run_direct(
         as_of_year = date.today().year
     retrieval_started = perf_counter() if scorer is not None else 0.0
     per_backend, errors, weights, intent_reason = _fan_out(
-        query, backends, settings, api_keys, weights_provider
+        query, backends, settings, api_keys, weights_provider, deadline
     )
     raw: list[Paper] = []
     counts: dict[str, int] = {}
@@ -204,7 +212,7 @@ def run_direct(
         # selection (web-only, scholarly-only) or the flag off keeps the
         # classic behaviour — web hits simply join the fused ranking.
         discovered, reinject_counts, reinject_err = _expand(
-            query, web_hits, academic, settings, api_keys
+            query, web_hits, academic, settings, api_keys, deadline=deadline
         )
         raw += discovered
         if reinject_err:
@@ -260,6 +268,9 @@ def run_multi(
     backends: list[Backend],
     settings: Settings,
     api_keys: Optional[Mapping[str, str]] = None,
+    *,
+    deadline: Optional[Deadline] = None,
 ) -> MultiOutcome:
-    per_backend, errors, _, _ = _fan_out(query, backends, settings, api_keys, None)
+    deadline = deadline or Deadline.after(settings.search_timeout)
+    per_backend, errors, _, _ = _fan_out(query, backends, settings, api_keys, None, deadline)
     return MultiOutcome(results=per_backend, errors=errors)

@@ -34,7 +34,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 
 class Settings(BaseModel):
@@ -120,6 +120,9 @@ class Settings(BaseModel):
     default_tools: str = "arxiv,openalex,semantic_scholar,catalog"
     max_results_per_tool: int = 10
     request_timeout: float = 20.0
+    # End-to-end waiting budget for /v1/search (fan-out, reinject, conclusion).
+    # Leave headroom below qatlasd's default 60s for ranking, minting and delivery.
+    search_timeout: float = Field(default=50.0, gt=0, le=300, allow_inf_nan=False)
 
     def default_tool_list(self) -> list[str]:
         return [t.strip() for t in self.default_tools.split(",") if t.strip()]
@@ -215,7 +218,16 @@ def get_settings(paths: Optional[list[Path]] = None) -> Settings:
     for path in paths if paths is not None else _config_paths():
         try:
             if path.is_file():
-                return Settings(**_read_search_section(path))
+                data = _read_search_section(path)
+                if "search_timeout" in data:
+                    try:
+                        Settings(search_timeout=data["search_timeout"])
+                    except ValidationError:
+                        # A malformed new budget must not trigger the legacy
+                        # whole-config fallback and discard service_token/keys.
+                        # Admin/direct Settings validation remains strict.
+                        data.pop("search_timeout")
+                return Settings(**data)
         except Exception:
             # A broken config file degrades to defaults, not a crash loop.
             return Settings()

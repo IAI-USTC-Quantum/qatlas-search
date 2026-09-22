@@ -163,6 +163,7 @@ def test_merge_then_custom_filter_and_score(setup, monkeypatch):
 
 
 def test_custom_score_before_final_topk_and_summary_after(setup, monkeypatch):
+    monkeypatch.setattr(Settings, "agent_configured", lambda self: True)
     client, a, b, _ = setup
     received = []
     def conclude(query, hits, settings):
@@ -452,15 +453,19 @@ def test_scorer_stage_observability_has_counts_without_private_inputs(setup, cap
     response = search(client, program("coalesce(citations, 0)"), query="PRIVATE-QUERY",
                       api_keys={"a": "PRIVATE-KEY"}, max_results=1)
     assert response.status_code == 200
-    records = [r for r in caplog.records if r.name.startswith("qatlas_search")]
+    all_records = [r for r in caplog.records if r.name.startswith("qatlas_search")]
+    records = [r for r in all_records if r.msg.startswith("scorer_")]
     assert [r.msg for r in records] == [
         "scorer_compile", "scorer_retrieval", "scorer_merge_score", "scorer_search_returned",
     ]
     assert records[1].raw_candidates == 3
     assert records[2].raw_candidates == 3 and records[2].ranked_candidates == 2
     assert records[3].returned_candidates == 1
-    for record in records:
-        assert record.args == ()
+    assert any("stage=fanout" in r.getMessage() for r in all_records)
+    assert any("search_completed" in r.getMessage() for r in all_records)
+    for record in all_records:
+        if record.msg.startswith("scorer_"):
+            assert record.args == ()
         if hasattr(record, "elapsed_ms"):
             assert isinstance(record.elapsed_ms, float) and record.elapsed_ms >= 0
         logged = repr(record.__dict__)
@@ -479,7 +484,9 @@ def test_scorer_stage_observability_has_counts_without_private_inputs(setup, cap
     assert records[-1].ranked_candidates == 0
     caplog.clear()
     assert client.post("/v1/search", headers=AUTH, json={"query": "q"}).status_code == 200
-    assert not [r for r in caplog.records if r.name.startswith("qatlas_search")]
+    assert not [r for r in caplog.records if r.name.startswith("qatlas_search")
+                and r.msg.startswith("scorer_")]
+    assert any("search_completed" in r.getMessage() for r in caplog.records)
 
 
 def test_engine_refuses_competing_scorers_before_fanout():

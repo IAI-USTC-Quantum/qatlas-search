@@ -34,14 +34,19 @@ semantics elsewhere are untouched.
 
 from __future__ import annotations
 
+import logging
 import re
-import time
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from threading import Lock
+from time import perf_counter
 from typing import Mapping, Optional
 
 from qatlas_search.backends.base import Backend
+from qatlas_search.budget import Deadline, pause, run_calls
 from qatlas_search.config import Settings
 from qatlas_search.models import Paper, SearchQuery, normalize_doi
+
+_LOG = logging.getLogger(__name__)
 
 #: Kill-switch for the whole stage (repo convention: code constants, not
 #: YAML). While True, a selection that MIXES web and scholarly engines
@@ -210,6 +215,8 @@ def expand(
     targets: list[Backend],
     settings: Settings,
     api_keys: Optional[Mapping[str, str]] = None,
+    *,
+    deadline: Optional[Deadline] = None,
 ) -> tuple[list[Paper], dict[str, int], Optional[str]]:
     """Run the whole reinject stage: derive → route → round-2 fan-out.
 
@@ -241,13 +248,22 @@ def expand(
     if not active:
         return [], {}, None
 
-    def _run(b: Backend) -> tuple[list[Paper], list[str]]:
-        found: list[Paper] = []
-        errs: list[str] = []
+    stage_deadline = Deadline.after(settings.request_timeout, parent=deadline)
+    started = perf_counter()
+    # Publish each completed derived query separately, so a later slow query
+    # cannot discard this backend's earlier hits. Only snapshots escape this
+    # lock: late workers cannot mutate a response already being ranked/returned.
+    guard = Lock()
+    found_by_name: dict[str, list[Paper]] = {b.name: [] for b in active}
+    errors_by_name: dict[str, list[str]] = {b.name: [] for b in active}
+
+    def _run(b: Backend) -> None:
         s = _settings_for_key(b, settings, api_keys)
         for i, q in enumerate(plan[b.name]):
+            stage_deadline.check()
             if i:
-                time.sleep(_INTER_QUERY_PAUSE)  # light pacing, arXiv etiquette
+                pause(_INTER_QUERY_PAUSE)  # shared deadline includes pacing
+            stage_deadline.check()
             try:
                 result = b.search(q, s)  # sequential per backend
                 if not (isinstance(result, tuple) and len(result) == 2):
@@ -256,22 +272,28 @@ def expand(
                         f"{type(result).__name__}, expected (papers, error)"
                     )
                 papers, err = result
-                found += papers
             except Exception as exc:  # noqa: BLE001 - contract-violation guard
-                errs.append(f"{b.name}: {type(exc).__name__}: {exc}")
-                continue
-            if err:
-                errs.append(f"{b.name}: {err}")
-        return found, errs
+                papers, err = [], f"{type(exc).__name__}: {exc}"
+            with guard:
+                stage_deadline.check()
+                found_by_name[b.name].extend(papers)
+                if err:
+                    errors_by_name[b.name].append(f"{b.name}: {err}")
 
+    _, unfinished = run_calls(
+        {b.name: partial(_run, b) for b in active}, stage_deadline
+    )
     papers: list[Paper] = []
     counts: dict[str, int] = {}
     failures: list[str] = []
-    with ThreadPoolExecutor(max_workers=len(active)) as pool:
-        # pool.map preserves input order, so zip() attributes each batch
-        # to the backend that produced it.
-        for b, (found, errs) in zip(active, pool.map(_run, active)):
-            papers += found
-            counts[b.name] = counts.get(b.name, 0) + len(found)
-            failures += errs
+    with guard:
+        for b in active:
+            found = found_by_name[b.name]
+            papers.extend(found)
+            counts[b.name] = len(found)
+            failures.extend(errors_by_name[b.name])
+            if b.name in unfinished:
+                failures.append(f"{b.name}: {unfinished[b.name]}")
+    _LOG.info("search_stage stage=reinject elapsed_ms=%.1f hits=%d failures=%d",
+              (perf_counter() - started) * 1000, len(papers), len(failures))
     return papers, counts, "; ".join(failures) if failures else None

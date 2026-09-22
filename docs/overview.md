@@ -256,8 +256,38 @@ search:
   # --- 工具选择 ---
   default_tools: arxiv,openalex,semantic_scholar,catalog
   max_results_per_tool: 10
-  request_timeout: 20.0
+  request_timeout: 20.0         # 每阶段等待上限；HTTP 调用受剩余预算约束
+  search_timeout: 50.0          # /v1/search 各联网阶段共享的总等待预算
 ```
+
+### 搜索等待预算与部分结果
+
+`/v1/search` 的首轮 fan-out、可选网页反喂（reinject）和 LLM 总结共享
+`search_timeout`（默认 **50 秒**）。每阶段最多等待 `request_timeout`（默认
+**20 秒**），且不得超过整次搜索剩余预算；HTTP 重试、429 的退避、Semantic Scholar
+的限速排队以及反喂的多条派生查询均消耗原有预算，不会每次重置。默认预算给 qatlasd
+的 60 秒 remote timeout 留出余量。若部署自定义主服务超时，应让它明显大于
+`search_timeout`，预留排序、论文登记和响应传输时间；这不是 CPU/数据库处理的硬超时。
+新增 `search_timeout` 须为 `(0, 300]` 内有限秒数，旧 `request_timeout` 的配置兼容性
+不变。YAML 中无效的 `search_timeout` 只回退该字段到 50 秒，不丢弃其余配置及
+鉴权 token；admin API 对无效值仍拒绝写入。写入 YAML 后需重启 Search 服务。
+
+慢源不再阻止已有结果返回：超时/工作线程饱和记录在 `errors[backend]`，可选阶段
+则记录在 `errors.reinject` / `errors.intent` / `errors.agent`。第二轮后续查询超时
+不会丢弃该源已完成的派生查询结果；总结超时仍返回论文列表。HTTP 200 仍可表示部分
+成功（甚至全空但有 `errors`），前端必须展示错误，不应将它当作穷尽结果或自动重试。
+这不会绕过第三方 429 限流，也不改变 qatlasd 的配额计量策略。
+
+同步 `requests` 已开始的网络 I/O 无法强行取消。整个进程共用至多 **32 个**联网工作
+槽，超时返回后仍运行的任务继续占槽，直至真正结束；饱和时拒绝新增工作并显式报错，
+不为每次请求无限增建线程。预算到期后不再发起后续重试或派生查询。迟到结果不再合入
+已返回的响应；迟到的 LLM 调用仍可能由供应商计费，其未在预算内取得的 token 用量
+无法回填到已经返回的响应中。该预算不覆盖 `/v1/survey-search` 的整次多查询流程；
+其每次调用检索引擎受限，但总时限仍由该端点单独管理。
+
+启用 `qatlas_search` logger 的 INFO 级别可查看 `search_stage` 的阶段耗时，以及
+`search_completed` 的总耗时、结果数和失败阶段数；这些统计不记录查询文本、API key
+或模型提示词。Uvicorn 默认 access log 的 `200 OK` 本身不能证明在主服务超时前完成。
 
 **默认公式的排序权重是代码级配置**：打分逻辑与权重（lexical 1.0 / citation 0.6 /
 recency 0.2）定义在 `src/qatlas_search/scoring.py`，**不**通过 YAML 或
@@ -519,10 +549,11 @@ apart per key across threads in one process. Run one process per S2 key, or use 
 shared limiter/sticky routing when scaling across processes/replicas. Identity
 lookups and keyword searches share this gate; key fingerprints are not exposed.
 The gate applies to all S2 callers (ordinary search, scorer, survey and reinject),
-not just survey. Queue waiting is outside the HTTP request timeout; there is no
-end-to-end wait deadline or key-slot eviction yet. This can increase latency for
-concurrent requests sharing a key. Other providers, including OpenAlex, do not use
-this gate.
+not just survey. Queue waiting is outside an individual HTTP operation but now
+consumes the active retrieval stage/search budget; lock acquisition and pacing
+stop when that budget expires. Key-slot eviction is not implemented. Concurrent
+requests sharing a key may therefore return a budget error rather than wait
+indefinitely. Other providers, including OpenAlex, do not use this gate.
 
 Public clients use qatlasd `/api/search/survey`. Its agentic mode uses the existing
 per-user daily quota and token accounting. Verify the chosen service and gateway

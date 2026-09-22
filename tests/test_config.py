@@ -253,3 +253,38 @@ def test_invalid_scorer_yaml_falls_back_to_disabled_defaults(tmp_path, value) ->
         encoding="utf-8",
     )
     assert get_settings(paths=[path]) == Settings()
+
+
+@pytest.mark.parametrize("invalid", [0, -1, 301, float("nan"), float("inf")])
+def test_search_budget_requires_positive_finite_bounded_seconds(invalid):
+    with pytest.raises(ValidationError):
+        Settings(search_timeout=invalid)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "301", ".nan", ".inf", "bad", "[]"])
+def test_bad_new_budget_preserves_existing_auth_config(tmp_path, value):
+    path = tmp_path / "search.yaml"
+    path.write_text(
+        "search:\n  service_token: keep-service-token\n"
+        "  semantic_scholar_api_key: keep-backend-key\n"
+        "  request_timeout: 301\n"
+        f"  search_timeout: {value}\n",
+        encoding="utf-8",
+    )
+    settings = get_settings(paths=[path])
+    assert settings.service_token == "keep-service-token"
+    assert settings.semantic_scholar_api_key == "keep-backend-key"
+    assert settings.request_timeout == 301  # legacy values remain compatible
+    assert settings.search_timeout == 50  # only the new invalid field falls back
+
+
+def test_search_budget_config_round_trip(tmp_path):
+    path = tmp_path / "search.yaml"
+    path.write_text("search: {}\n", encoding="utf-8")
+    assert Settings().search_timeout == 50
+    assert Settings().request_timeout == 20
+    updates = {"search_timeout": 45.0, "request_timeout": 15.0}
+    assert cfg.write_config_updates(updates, path) == list(updates)
+    settings = get_settings(paths=[path])
+    assert settings.search_timeout == 45
+    assert settings.request_timeout == 15

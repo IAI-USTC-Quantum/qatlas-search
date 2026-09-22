@@ -169,6 +169,7 @@ def test_agent_off_never_calls_conclude(client, monkeypatch) -> None:
 
 
 def test_agent_on_returns_conclusion_and_tokens(client, monkeypatch, settings) -> None:
+    monkeypatch.setattr(Settings, "agent_configured", lambda self: True)
     monkeypatch.setattr(service_app, "conclude", lambda q, papers, s: ("总结：…", 321))
     resp = client.post(
         "/v1/search", json={"query": "q", "agent": True}, headers=_AUTH

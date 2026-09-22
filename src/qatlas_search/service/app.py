@@ -83,6 +83,7 @@ set to conclude over).
 from __future__ import annotations
 
 from datetime import date
+from functools import partial
 import logging
 from pathlib import Path
 from time import perf_counter
@@ -98,6 +99,7 @@ from qatlas_search.survey import SurveyRequest, survey_search
 from qatlas_search import __version__
 from qatlas_search.agent import conclude
 from qatlas_search.backends import all_backends, backend_meta, select_backends
+from qatlas_search.budget import Deadline, run_calls
 from qatlas_search.config import Settings, get_settings
 from qatlas_search.engine import run_direct, run_multi
 from qatlas_search.intent import extract_weights
@@ -240,6 +242,8 @@ def create_app(
     @app.post("/v1/search")
     def search(req: SearchRequest, authorization: Optional[str] = Header(default=None)):
         _check_token(authorization)
+        search_started = perf_counter()
+        deadline = Deadline.after(settings.search_timeout)
         as_of_year = date.today().year
         if type(req.explain) is not bool:
             raise ScorerError("type", "explain must be a boolean", field="explain")
@@ -304,8 +308,10 @@ def create_app(
         )
 
         if req.mode == "multi":
-            outcome = run_multi(query, backends, settings, api_keys)
+            outcome = run_multi(query, backends, settings, api_keys, deadline=deadline)
             errors.update(outcome.errors)
+            _LOG.info("search_completed mode=multi elapsed_ms=%.1f failed_stages=%d",
+                      (perf_counter() - search_started) * 1000, len(errors))
             return {
                 "results": {
                     name: [_hit_dict(p) for p in papers]
@@ -323,12 +329,13 @@ def create_app(
             weights_provider = lambda: extract_weights(query.text, settings)  # noqa: E731
 
         if scorer is None:
-            outcome = run_direct(query, backends, settings, api_keys, weights_provider)
+            outcome = run_direct(query, backends, settings, api_keys, weights_provider,
+                                 deadline=deadline)
         else:
             outcome = run_direct(
                 query, backends, settings, api_keys,
                 scorer=scorer, explain=req.explain, explain_top=max_results,
-                as_of_year=as_of_year,
+                as_of_year=as_of_year, deadline=deadline,
             )
         hits = outcome.papers[:max_results]
         if scorer is not None:
@@ -347,15 +354,25 @@ def create_app(
         errors.update(outcome.errors)
         conclusion: Optional[str] = None
         llm_tokens = 0
-        if req.agent:
-            try:
-                conclusion, llm_tokens = conclude(query.text, hits, settings)
-                if conclusion is None and settings.agent_configured():
-                    # Configured but failed: surface it instead of a silent null.
-                    errors["agent"] = "agent conclusion unavailable"
-            except Exception as exc:  # noqa: BLE001 - conclude() never raises; belt and suspenders
-                errors["agent"] = f"{type(exc).__name__}: {exc}"
+        if req.agent and settings.agent_configured():
+            started = perf_counter()
+            completed, failures = run_calls(
+                {"agent": partial(conclude, query.text, hits, settings)},
+                Deadline.after(settings.request_timeout, parent=deadline),
+            )
+            errors.update(failures)
+            if "agent" in completed:
+                try:
+                    conclusion, llm_tokens = completed["agent"]
+                    if conclusion is None and settings.agent_configured():
+                        errors["agent"] = "agent conclusion unavailable"
+                except Exception as exc:  # noqa: BLE001 - provider contract guard
+                    errors["agent"] = f"{type(exc).__name__}: {exc}"
+            _LOG.info("search_stage stage=agent elapsed_ms=%.1f failed=%s",
+                      (perf_counter() - started) * 1000, "agent" in errors)
 
+        _LOG.info("search_completed mode=fused elapsed_ms=%.1f hits=%d failed_stages=%d",
+                  (perf_counter() - search_started) * 1000, len(hits), len(errors))
         explanations = outcome.score_explanations or []
         return {
             "hits": [
