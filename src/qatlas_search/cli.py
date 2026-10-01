@@ -76,6 +76,9 @@ def _paper_dict(p: Paper, *, custom: bool = False, explanation: dict | None = No
     result = {
         "title": p.title,
         "authors": p.authors,
+        "abstract": p.abstract,
+        "raw_rank": p.raw_rank,
+        "raw_score": p.raw_score,
         "year": p.year,
         "citations": p.citations,
         "doi": p.doi,
@@ -94,6 +97,7 @@ def _paper_dict(p: Paper, *, custom: bool = False, explanation: dict | None = No
 def _print_human(
     papers: list[Paper], top: int, *, custom: bool = False,
     explanations: list[dict] | None = None,
+    paper_ids: list[str | None] | None = None,
 ) -> None:
     if not papers:
         print("No results.", file=sys.stderr)
@@ -108,6 +112,8 @@ def _print_human(
             f"    score={score}  citations={cites}  sources={p.source}"
             + (f"  {ident}" if ident else "")
         )
+        if paper_ids is not None and i <= len(paper_ids) and paper_ids[i - 1]:
+            print(f"    qatlas_id={paper_ids[i - 1]}")
         if p.url:
             print(f"    {p.url}")
         if custom and explanations is not None and i <= len(explanations):
@@ -282,9 +288,19 @@ def _run_server(args: argparse.Namespace, ctx: Optional[object] = None) -> int:
         print(f"error: server search failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
+    errors = data.get("errors") or {}
+    if errors:
+        failed = ", ".join(sorted(errors))
+        print(f"# warning: search errors: {failed}", file=sys.stderr)
+        if args.verbose:
+            for name, err in errors.items():
+                print(f"#   {name} ERROR: {err}", file=sys.stderr)
+    # Preserve usable partial results; an errored empty search is not evidence
+    # that no paper matches. Unanchored candidates are usable results too.
+    exit_code = int(bool(errors) and not (data.get("results") or data.get("candidates")))
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
-        return 0
+        return exit_code
 
     conclusion = data.get("conclusion")
     if conclusion:
@@ -294,6 +310,7 @@ def _run_server(args: argparse.Namespace, ctx: Optional[object] = None) -> int:
     # Anchored results: each entry is {paper_id, hit, created}; the hit
     # carries the normalized paper fields, paper_id links the registry.
     papers: list[Paper] = []
+    paper_ids: list[str | None] = []
     for r in data.get("results") or []:
         hit = dict(r.get("hit") or {})
         hit.setdefault("url", None)
@@ -301,7 +318,8 @@ def _run_server(args: argparse.Namespace, ctx: Optional[object] = None) -> int:
         if r.get("paper_id"):
             p.url = p.url or f"{base.rstrip('/')}/zh/papers/{r['paper_id']}"
         papers.append(p)
-    _print_human(papers, args.top)
+        paper_ids.append(r.get("paper_id"))
+    _print_human(papers, args.top, paper_ids=paper_ids)
 
     usage = data.get("usage") or {}
     if usage:
@@ -311,14 +329,7 @@ def _run_server(args: argparse.Namespace, ctx: Optional[object] = None) -> int:
             file=sys.stderr,
         )
 
-    errors = data.get("errors") or {}
-    if errors:
-        failed = ", ".join(sorted(errors))
-        print(f"# warning: partial failure: {failed}", file=sys.stderr)
-        if args.verbose:
-            for name, err in errors.items():
-                print(f"#   {name} ERROR: {err}", file=sys.stderr)
-    return 0
+    return exit_code
 
 
 def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
@@ -393,6 +404,9 @@ def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
     if args.json:
         payload: dict = {
             "query": query.text,
+            "errors": outcome.errors,
+            "per_backend_counts": outcome.per_backend_counts,
+            "reinject_counts": outcome.reinject_counts,
             "results": [
                 _paper_dict(
                     p, custom=scorer is not None,
@@ -413,7 +427,7 @@ def _run_direct(args: argparse.Namespace, settings: Settings) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=None if scorer is not None else 2))
     else:
         _print_human(outcome.papers, args.top, custom=scorer is not None, explanations=explanations)
-    return 0
+    return int(bool(outcome.errors) and not outcome.papers)
 
 
 # ---------------------------------------------------------------------------
