@@ -217,7 +217,10 @@ def test_custom_precision_null_bill_metadata_and_explanation(explain, program_fi
     path = program_file()
     assert cli.main(["--direct", "quantum", "--ranking", "scorer", "--scorer-file", path, "--top", "1", "--json", *flags]) == 0
     output = json.loads(capsys.readouterr().out)
-    assert set(output) == {"query", "results", "ranking"}
+    assert set(output) == {"query", "results", "ranking", "errors",
+                           "per_backend_counts", "reinject_counts"}
+    assert output["errors"] == {}
+    assert output["per_backend_counts"] == {"fixture": 1}
     hit = output["results"][0]
     assert hit["score"] == -1.23456789
     assert hit["score_detail"] is None
@@ -324,9 +327,12 @@ def test_direct_default_explain_does_not_change_output(backend, capsys):
     assert "score_explanation" not in output["results"][0]
 
 
-def test_default_json_and_top_zero_unchanged(backend, capsys):
+def test_default_json_top_zero_preserves_diagnostics(backend, capsys):
     assert cli.main(["--direct", "quantum", "--json", "--top", "0"]) == 0
-    assert json.loads(capsys.readouterr().out) == {"query": "quantum", "results": []}
+    assert json.loads(capsys.readouterr().out) == {
+        "query": "quantum", "results": [], "errors": {},
+        "per_backend_counts": {"fixture": 1}, "reinject_counts": {},
+    }
 
 
 def test_server_auto_keeps_original_warning(monkeypatch, capsys):

@@ -424,6 +424,20 @@ qatlas-search "VQE ansatz" --no-agent --max-results 5
 qatlas-search --list-tools                        # 列出 backend 及本地可用性
 ```
 
+### 自动化检索的结果与失败判定
+
+普通搜索（server 和 `--direct`）返回 `0` 表示有可用结果，或检索正常结束但没有命中；
+返回 `1` 表示请求失败，或结果为空且报告了检索错误；用法/配置错误返回 `2`。
+有结果的部分失败保持 `0`，调用方仍应检查 `errors`，不能据此声称已穷尽文献。
+这一退出码约定用于普通搜索；`survey` / `multi` 保留各自协议。
+
+Direct JSON 除 `query` / `results` 外包含 `errors`、`per_backend_counts` 和
+`reinject_counts`；每篇保留 `abstract`、`raw_rank` 和 `raw_score`（未知为 null）。
+计数来自后端原始返回，可能因合并、过滤和 `--top` 与输出条数不同。
+server JSON 保留服务端原始响应，错误警告也输出到 stderr。
+server 文本输出同时显示 `qatlas_id=qa_…`，可直接用于 `qatlas paper get markdown`；
+direct 模式不生成统一 ID，需先用 `qatlas match` 或服务端搜索核对身份。
+
 ### survey / multi 子命令（均走 qatlasd）
 
 ```bash
