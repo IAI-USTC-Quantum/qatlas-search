@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions use canonical [PEP 440](https://packaging.python.org/en/latest/specifications/version-specifiers/), including prerelease identifiers.
 
+## v0.9.3rc2 (2026-10-01)
+
+### Fix
+
+- **cli**: preserve search diagnostics and canonical paper ids (#2)
+
 ## v0.9.3rc1 (2026-09-22)
 
 ### Fix
