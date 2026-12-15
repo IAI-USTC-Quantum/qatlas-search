@@ -7,7 +7,7 @@ ENV UV_PYTHON_DOWNLOADS=never \
     UV_NO_CONFIG=1
 WORKDIR /app
 
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY src ./src
 # Lock the build backend AND its transitive dependencies in a separate group.
 # No isolated build may silently resolve newer tools. The second sync removes

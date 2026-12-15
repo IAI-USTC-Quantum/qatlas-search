@@ -37,4 +37,4 @@ jobs:
           enable-cache: false
       - name: Build and verify documentation
         run: uv run --locked --script docs/build.py
-      # Private docs stay in this run; no hosting, upload, release or deployment.
+      # Documentation stays in this run; no hosting, upload, release or deployment.

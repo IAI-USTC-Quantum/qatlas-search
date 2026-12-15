@@ -50,7 +50,7 @@ def test_release_workflow_gates_and_ordering():
 def test_docker_locks_both_build_tools_and_runtime_dependencies():
     text = (ROOT / "Dockerfile").read_text()
     assert "ghcr.io/astral-sh/uv:0.11.30" in text
-    assert "COPY pyproject.toml uv.lock README.md" in text
+    assert "COPY pyproject.toml uv.lock README.md LICENSE" in text
     assert "uv sync --locked --only-group build --no-install-project" in text
     assert "uv build --no-build-isolation --offline --wheel --python /app/.venv/bin/python" in text
     assert "uv sync --locked --no-default-groups --no-dev --no-install-project" in text

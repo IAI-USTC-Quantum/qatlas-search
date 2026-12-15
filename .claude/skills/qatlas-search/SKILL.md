@@ -31,7 +31,8 @@ description: Search academic papers (quantum computing and adjacent fields) via 
 ### 路径 A：CLI（--direct 直连各源，**无需启动任何服务**）
 
 ```bash
-cd /home/lxy/workspace/Qatlas/qatlas_search开发/qatlas-search
+# 在 qatlas-search 仓库根目录执行
+uv sync --locked --extra dev
 
 .venv/bin/qatlas-search --direct "surface code threshold" --json      # JSON 输出
 .venv/bin/qatlas-search --direct '"magic state distillation" overhead' -v   # 人读 + 每源命中/错误

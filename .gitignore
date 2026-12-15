@@ -17,3 +17,10 @@ venv/
 .idea/
 .vscode/
 .DS_Store
+
+# Local service settings
+.env
+.env.*
+!.env.example
+/config.yaml
+/search.yaml
