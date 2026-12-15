@@ -361,11 +361,12 @@ uv sync --locked --extra dev
 uv run --locked --extra dev cz bump --dry-run
 ```
 
-只有获得单独发版授权后才执行：
+仅推源码时跳过以下发版步骤。正式发版时核对预览，执行 bump 后检查版本、CHANGELOG 和 tag 指向，再依次推送默认分支和本次 tag。
 
 ```bash
 uv run --locked --extra dev cz bump
-git push origin master --follow-tags
+git push origin master
+git push origin "v$(cat VERSION)"
 ```
 
 日常提交使用 Conventional Commits（`feat:` / `fix:` / `docs:` 等）。`cz bump` 在本地
@@ -379,9 +380,10 @@ git push origin master --follow-tags
 
 ```bash
 uv run --locked --extra dev cz bump --prerelease rc --dry-run
-# 核对推导出的完整版本与发版授权一致后，才执行并推送：
+# 确认预览符合本次 RC 版本后执行
 uv run --locked --extra dev cz bump --prerelease rc
-git push origin master --follow-tags
+git push origin master
+git push origin "v$(cat VERSION)"
 ```
 
 预发布也会真实创建版本提交、tag 并触发镜像上传，不是模拟测试。发布后需检查
@@ -469,7 +471,7 @@ master push / PR / `v*` tag / 手动运行均先跑锁内 Ruff 和默认离线�
 镜像仅写 `ghcr.io/iai-ustc-quantum/qatlas-search:v版本`，不写裸版本或 `latest`，
 保留 linux/amd64 + linux/arm64、QEMU、provenance / SBOM 和 GitHub attestation
 （私有仓功能权限不足时 attestation 仍为 best-effort）。镜像先于 GitHub Release。
-获得部署授权后，部署机只 pull 不 build。将下面占位值替换为 Release 页面中
+本次包含部署时，部署机只拉取已发布的镜像。将下面占位值替换为 Release 页面中
 已经核对过的完整 tag（包含 `v`），不要照抄历史示例或使用 `latest`：
 
 ```bash
@@ -492,8 +494,8 @@ CI 在真实认证后查询 GHCR：仅标准“manifest/name 不存在”响应�
 失败时，在同一次 run 选择 **Re-run failed jobs**，只补 Release，不重建镜像。
 不要选择 Re-run all jobs：整次重跑会被已有 tag 的 preflight 拦住。镜像已存在而 run
 不可恢复时，先核对原始 tag、镜像 digest 与对应 CHANGELOG，只人工补缺失的 Release；
-不要删除/移动 tag、覆盖镜像，或重建同版本冒充原产物。需要改产物则走新的授权版本。
-发布与部署分别授权，发布完成不自动更新生产。
+不要删除/移动 tag、覆盖镜像，或重建同版本冒充原产物。需要修改产物时发布新版本。
+只要求发版时不更新生产。已要求发版并上线时，验收通过后继续部署。
 
 示例 compose 把服务接入外部 `shared-infra` 网络，**不做 ports 映射**（只允许
 网络内访问，流量一律经 qatlasd 进入），并以只读方式挂载

@@ -5,28 +5,15 @@ description: Search academic papers (quantum computing and adjacent fields) via 
 
 # qatlas-search 学术检索
 
-多源词法优先的论文检索微服务：**23 个 backend**（16 学术源 + catalog/rag 2 个
+多源词法优先的论文检索微服务：**23 个 backend**（14 学术源 + catalog/rag 2 个
 内部源 + 7 个网页引擎），返回**带评分且可解释**（`score` + `score_detail`
 五分量账单）的论文列表；也支持按 arXiv id / DOI **精确取回**某篇论文。
 
 ## 调用方式
 
-### 第一步：先问用户用哪条路
+### 选择调用方式
 
-调用前**先反询问用户**："用 CLI 还是 HTTP？"——除非上下文已明确（比如用户
-提到 curl / 接口 / 服务，或已经在测排序）。用户未表态时，按此规则自选并向
-用户说明：
-
-| 场景 | 选择 |
-|---|---|
-| 验证搜出来的结果 / 排序 / 打分 / score_detail | **CLI**（快，免起服务） |
-| 测 HTTP 接口契约、鉴权、参数校验 | **HTTP** |
-| 要 LLM 结论（`conclusion`）、multi 模式、身份查询、api_keys | **HTTP**（CLI 未暴露这些） |
-| 给其它程序/agent 持续调用 | **HTTP** |
-| 随手查文献、不确定 | **CLI** |
-
-两条路走同一套核心管线（同配置同查询结果一致）；区别在外围——CLI 测"搜得
-准不准"，HTTP 测"接口对不对"。
+按用户指定的方式调用。未指定时，普通查文献或验证排序用 CLI。检验接口、鉴权、请求参数或服务端专属能力时用 HTTP。无需用户先选择工具。
 
 ### 路径 A：CLI（--direct 直连各源，**无需启动任何服务**）
 

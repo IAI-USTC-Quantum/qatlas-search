@@ -48,7 +48,7 @@ uv lock --script docs/build.py
 
 ## 开发与发版
 
-本地开发、接口与完整发版步骤见 [项目概览](docs/overview.md)。版本由 Commitizen 同步 `pyproject.toml` / `VERSION`（PEP 440）；授权后 `cz bump` 并推送 tag，CI 发 GHCR 镜像与 GitHub Release，不发 PyPI。本仓不用 GoReleaser。
+本地开发、接口与完整发版步骤见 [项目概览](docs/overview.md)。版本由 Commitizen 同步 `pyproject.toml` / `VERSION`（PEP 440）；发版时用 `cz bump` 创建版本提交和 tag。推送本次 tag 后，CI 发布 GHCR 镜像和 GitHub Release。本仓不用 GoReleaser。
 
 ## 参与开发
 
